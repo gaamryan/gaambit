@@ -27,7 +27,8 @@ const svg = (p: number) => `<svg viewBox="0 0 45 45" class="${colorOf(p) ? "b" :
 let mode: Mode = "menu";
 let seed = Number(new URLSearchParams(location.search).get("seed")) || 1;
 let rng = new Rng(seed);
-const fxRng = new Rng(99); // sparkles and which line Duke says: never changes the game
+const fxRng = new Rng(Date.now()); // sparkles and which line Duke says: never changes the game, and different every visit
+const bags = new Map<DukeMoment, string[]>();
 let pos: Pos = fromFen(START);
 let plies: { before: Pos; move: Move; san: string }[] = [];
 let seen: string[] = [];
@@ -41,17 +42,21 @@ try { for (const id of JSON.parse(localStorage.getItem("gaambit-lessons") ?? "[]
 
 // The computer thinks in a worker so the page never freezes; if workers are blocked it thinks right here instead.
 let worker: Worker | null = null, askId = 0;
-try { worker = new Worker(new URL("./ai-worker.ts", import.meta.url), { type: "module" }); } catch { worker = null; }
-function stopThinking(): void { clearTimeout(thinkTimer); askId++; thinking = false; }
+let thinkHere: (() => void) | null = null; // what to do if the worker dies: think on this thread instead
+try {
+  worker = new Worker(new URL("./ai-worker.ts", import.meta.url), { type: "module" });
+  worker.onerror = (e) => { e.preventDefault(); worker = null; const f = thinkHere; thinkHere = null; f?.(); }; // attached now: a file that fails to load errors before the first move
+} catch { worker = null; }
+function stopThinking(): void { clearTimeout(thinkTimer); askId++; thinking = false; thinkHere = null; }
 function startThinking(): void {
   thinking = true; render();
   const id = ++askId;
   thinkTimer = window.setTimeout(() => {
-    const done = (m: Move | null) => { if (id !== askId) return; thinking = false; if (m) play(m); else render(); };
+    const done = (m: Move | null) => { if (id !== askId) return; thinkHere = null; thinking = false; if (m) play(m); else render(); };
     const here = () => done(think(pos, level, rng, seen));
     if (!worker) return here();
+    thinkHere = () => { if (id === askId) here(); };
     worker.onmessage = (e: MessageEvent<{ id: number; move: Move | null; rngState: number }>) => { if (e.data.id !== id) return; rng.state = e.data.rngState; done(e.data.move); };
-    worker.onerror = () => { worker = null; if (id === askId) here(); };
     worker.postMessage({ id, pos, level, rngState: rng.state, seen });
   }, mode === "modern" ? 450 : 150);
 }
@@ -129,7 +134,9 @@ let was3d = false;
 let talkLine = "", talkPly = 0, spoke = false, wasOver: Result = "";
 function say(kind: DukeMoment): void {
   if (mode !== "modern" || opp !== "cpu") return;
-  talkLine = fxRng.pick(DUKE[kind]); talkPly = plies.length; spoke = true;
+  let bag = bags.get(kind);
+  if (!bag?.length) { bag = [...DUKE[kind]]; for (let i = bag.length - 1; i > 0; i--) { const j = fxRng.int(0, i); [bag[i], bag[j]] = [bag[j]!, bag[i]!]; } bags.set(kind, bag); } // every line once before any repeats
+  talkLine = bag.pop()!; talkPly = plies.length; spoke = true;
 }
 
 // ---- sparkles on a capture (Modern) ----
@@ -174,7 +181,7 @@ function render(): void {
   const moves = sel >= 0 ? legal(pos).filter((m) => m.from === sel) : [];
   const chk = inCheck(pos) ? kingSq(pos, pos.turn) : -1;
   const in3d = three();
-  if ($("stage").classList.toggle("three", in3d) !== was3d) { was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else requestAnimationFrame(() => b3?.resize()); }
+  if ($("stage").classList.toggle("three", in3d) !== was3d) { was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else { b3!.side(opp === "friend" ? pos.turn : WHITE, true); requestAnimationFrame(() => b3?.resize()); } }
   if (in3d) { b3!.show(pos, { sel, targets: moves.map((m) => m.to), last, check: chk, hint }, animMove); layout3D(); }
   animMove = null;
   $("view").hidden = mode !== "modern" || b3Failed || !b3;
@@ -388,10 +395,24 @@ $("cmd").addEventListener("submit", (e) => {
   const m = parseMove(pos, box.value);
   if (m) { box.value = ""; play(m); } else { sfx("bad"); $("status").textContent = `"${box.value}" isn't a legal move here.`; box.select(); }
 });
+// In 3D a person clicks the piece they see, and its head is drawn over the square behind it. So ask the picture
+// what is under the pointer and use that, unless only the button's own square makes sense for the piece in hand.
+board.addEventListener("click", (e) => {
+  if (!three() || e.detail === 0) return; // keyboard "clicks" go to the focused button as usual
+  const box = board.getBoundingClientRect(), seenSq = b3!.pick(e.clientX - box.left, e.clientY - box.top);
+  const btn = (e.target as HTMLElement).closest<HTMLElement>(".sq"), btnSq = btn ? sqOf(btn.dataset.sq!) : -1;
+  if (seenSq < 0 || seenSq === btnSq) return;
+  const targets = sel >= 0 ? legal(pos).filter((m) => m.from === sel).map((m) => m.to) : [];
+  const mine = (s: number) => s >= 0 && !!pos.b[s] && colorOf(pos.b[s]!) === pos.turn;
+  const useSeen = targets.length ? targets.includes(seenSq) || (!targets.includes(btnSq) && mine(seenSq)) : mine(seenSq) || btnSq < 0;
+  if (!useSeen) return;
+  e.stopPropagation();
+  tap(seenSq);
+}, true);
 board.addEventListener("keydown", (e) => {
   const d = ({ ArrowUp: -8, ArrowDown: 8, ArrowLeft: -1, ArrowRight: 1 } as Record<string, number>)[e.key], at = squares.indexOf(document.activeElement as HTMLButtonElement);
   if (!d || at < 0) return;
-  const to = at + d;
+  const to = at + (three() && opp === "friend" && pos.turn === BLACK ? -d : d); // from Black's chair, up is the other way
   if (to >= 0 && to < 64 && (Math.abs(d) === 8 || to >> 3 === at >> 3)) squares[to]!.focus();
   e.preventDefault();
 });
@@ -401,7 +422,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") { if (promoChoices)
 declare global { interface Window { __GAME__: unknown } }
 window.__GAME__ = {
   ready: true,
-  seed(n: number) { seed = n; if (mode === "tutorial") startLesson(0); else if (mode !== "menu") newGame(); else rng = new Rng(n); },
+  seed(n: number) { seed = n; fxRng.state = n >>> 0; bags.clear(); if (mode === "tutorial") startLesson(0); else if (mode !== "menu") newGame(); else rng = new Rng(n); },
   state: () => ({
     mode, turn: pos.turn === WHITE ? "w" : "b", ply: plies.length, fen: toFen(pos), over: !!over, result: over, check: inCheck(pos), thinking,
     level, opp, sel: sel < 0 ? "" : sqName(sel), pieces: pos.b.reduce((n, x) => n + (x ? 1 : 0), 0), lastMove: plies.at(-1)?.san ?? "",

@@ -14,6 +14,8 @@ export interface Board3D {
   side(color: number, instant?: boolean): void;
   /** Where a square's button goes, in CSS pixels inside the canvas. */
   project(sq: number, piece: number): Box;
+  /** The square of the piece drawn under this point of the canvas (CSS pixels), or -1. */
+  pick(x: number, y: number): number;
   /** Slow circle round a square: the end of the game. */
   celebrate(sq: number): void;
   resize(): void;
@@ -40,12 +42,22 @@ export const HEIGHT = [0, 0.89, 1.2, 1.27, 1.0, 1.47, 1.62];
 
 function geometry(type: number): THREE.BufferGeometry[] {
   const lathe = new THREE.LatheGeometry(PROFILE[type]!.map(([r, h]) => new THREE.Vector2(r, h)), 28);
-  if (type === KING) {
-    const up = new THREE.BoxGeometry(0.07, 0.26, 0.07).translate(0, 1.5, 0), across = new THREE.BoxGeometry(0.2, 0.07, 0.07).translate(0, 1.52, 0);
+  if (type === KING) { // a cross big enough to read from above
+    const up = new THREE.BoxGeometry(0.09, 0.36, 0.09).translate(0, 1.55, 0), across = new THREE.BoxGeometry(0.28, 0.09, 0.09).translate(0, 1.58, 0);
     return [lathe, up, across];
   }
+  if (type === QUEEN) { // a ring of beads for the crown, so she isn't mistaken for the king
+    const beads: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 8; i++) beads.push(new THREE.SphereGeometry(0.05, 10, 8).translate(Math.cos(i * Math.PI / 4) * 0.24, 1.36, Math.sin(i * Math.PI / 4) * 0.24));
+    return [lathe, ...beads];
+  }
+  if (type === ROOK) { // battlements
+    const teeth: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 6; i++) teeth.push(new THREE.BoxGeometry(0.13, 0.14, 0.1).translate(0, 1.05, 0.23).rotateY(i * Math.PI / 3));
+    return [lathe, ...teeth];
+  }
   if (type === KNIGHT) {
-    const pts: [number, number][] = [[0.2, 0.32], [0.24, 0.7], [0.17, 0.98], [0.03, 1.2], [-0.03, 1.06], [-0.13, 1.0], [-0.31, 0.78], [-0.3, 0.66], [-0.14, 0.7], [-0.07, 0.6], [-0.17, 0.32]];
+    const pts: [number, number][] = [[0.2, 0.32], [0.26, 0.6], [0.23, 0.9], [0.13, 1.12], [0.07, 1.3], [0, 1.14], [-0.1, 1.1], [-0.34, 0.86], [-0.37, 0.74], [-0.31, 0.65], [-0.15, 0.75], [-0.08, 0.6], [-0.2, 0.32]]; // mane, ear, forehead, muzzle, jaw, chest
     const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
     const head = new THREE.ExtrudeGeometry(shape, { depth: 0.26, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 3 }).translate(0, 0, -0.13);
     return [lathe, head];
@@ -86,6 +98,20 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
     const m = new THREE.Mesh(tile, ((s >> 3) + (s & 7)) & 1 ? dark : light);
     m.position.set(X(s), 0, Z(s)); m.receiveShadow = true;
     scene.add(m);
+  }
+  // a-h and 1-8 on the rim, written once for each side of the table
+  const forWhite = new THREE.Group(), forBlack = new THREE.Group(); // only the set facing the player shows
+  forBlack.visible = false; scene.add(forWhite, forBlack);
+  const label = (text: string, x: number, z: number, turned: boolean) => {
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const g = c.getContext("2d")!; g.fillStyle = "#cfc6e6"; g.font = "600 40px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(text, 32, 34);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.34).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+    m.position.set(x, 0.002, z); if (turned) m.rotation.y = Math.PI;
+    (turned ? forBlack : forWhite).add(m);
+  };
+  for (let i = 0; i < 8; i++) {
+    label("abcdefgh"[i]!, i - 3.5, 4.26, false); label("abcdefgh"[i]!, i - 3.5, -4.26, true);
+    label(String(8 - i), -4.26, i - 3.5, false); label(String(8 - i), 4.26, i - 3.5, true);
   }
   // marks: one flat tile per square, coloured when needed
   const flat = (color: number, opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
@@ -146,7 +172,8 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let dist = 10;
   function place(a: number, d: number, look: THREE.Vector3): void {
-    camera.position.set(look.x + Math.sin(a) * d * 0.8, d * 1.05, look.z + Math.cos(a) * d * 0.8);
+    const flat = camera.aspect < 1 ? 0.45 : 0.8; // a tall screen looks more straight down, so far squares stay big enough to tap
+    camera.position.set(look.x + Math.sin(a) * d * flat, d * (camera.aspect < 1 ? 1.25 : 1.05), look.z + Math.cos(a) * d * flat);
     camera.lookAt(look.x, 0.2, look.z);
     camera.updateMatrixWorld();
   }
@@ -164,9 +191,10 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
     }
   }
   function aim(): void {
-    place(angle + orbit, dist * (1 - orbitMix * 0.12), new THREE.Vector3().lerp(orbitAt, orbitMix * 0.35));
+    place(angle + orbit, dist * (1 + orbitMix * 0.12), new THREE.Vector3().lerp(orbitAt, orbitMix * 0.15)); // the lap backs off a little so nothing is cut
   }
 
+  const ray = new THREE.Raycaster();
   let dirty = true, raf = 0, lastT = performance.now(), dead = false;
   const api: Board3D = {
     onCamera: () => {},
@@ -205,6 +233,7 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
     },
     side(color, instant) {
       angleTo = color === WHITE ? 0 : Math.PI;
+      forWhite.visible = color === WHITE; forBlack.visible = color !== WHITE;
       if (instant || calm) angle = angleTo;
       orbitMix = 0; orbit = 0; celebrating = false;
       aim(); api.onCamera(); // the buttons must follow even when nothing animates
@@ -220,6 +249,15 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
       if (piece) add(X(sq), HEIGHT[typeOf(piece)]! * 0.4, Z(sq)); // part of the piece counts as its square
       v.set(X(sq), 0, Z(sq)).applyMatrix4(camera.matrixWorldInverse);
       return { left: l, top: t, width: r - l, height: b - t, z: Math.round(1000 + v.z * 10) };
+    },
+    pick(x, y) {
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      ray.setFromCamera(new THREE.Vector2(x / w * 2 - 1, 1 - y / h * 2), camera);
+      const hit = ray.intersectObjects(at.filter((o): o is THREE.Group => !!o), true)[0];
+      if (!hit) return -1;
+      let o: THREE.Object3D | null = hit.object;
+      while (o && !at.includes(o as THREE.Group)) o = o.parent;
+      return o ? at.indexOf(o as THREE.Group) : -1;
     },
     celebrate(sq) { if (calm) return; orbitAt.set(X(sq), 0, Z(sq)); orbit = 0; celebrating = true; dirty = true; }, // one slow lap, then back where it started
     resize() {
@@ -268,7 +306,7 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
       if (sparkLife <= 0) sparks.visible = false;
     }
     if (angle !== angleTo) { const step = dt * Math.PI / 0.9; angle = Math.abs(angleTo - angle) <= step ? angleTo : angle + Math.sign(angleTo - angle) * step; camMoved = true; } // half a turn in 0.9 s
-    if (celebrating && orbit < Math.PI * 2) { orbit = Math.min(Math.PI * 2, orbit + dt * 0.45); orbitMix = Math.min(1, orbitMix + dt * 0.6) * (orbit > Math.PI * 1.7 ? Math.max(0, (Math.PI * 2 - orbit) / (Math.PI * 0.3)) : 1); camMoved = true; }
+    if (celebrating && orbit < Math.PI * 2) { orbit = Math.min(Math.PI * 2, orbit + dt * 0.9); orbitMix = Math.min(1, orbitMix + dt * 0.6) * (orbit > Math.PI * 1.7 ? Math.max(0, (Math.PI * 2 - orbit) / (Math.PI * 0.3)) : 1); camMoved = true; }
     if (camMoved) { aim(); api.onCamera(); }
     if (dirty || moving || camMoved) { renderer.render(scene, camera); dirty = false; }
   }

@@ -10,7 +10,6 @@ export const DUKE = {
   ],
   first: [
     "And we're off.",
-    "A classic. I respect a classic.",
     "Interesting. My cousin opens like that. He loses a lot.",
     "Bold start. Let's see if it holds.",
   ],
@@ -54,8 +53,8 @@ export const DUKE = {
   ],
   iCastle: ["Tucking the king in for the night.", "Castled. Now I can relax. A little."],
   youCastle: ["Smart. Get that king somewhere quiet.", "Castling. Somebody's read a book."],
-  iPromote: ["And the little pawn that could. New queen for me.", "All that walking paid off."],
-  youPromote: ["A new queen. Great. Just what I needed.", "Look at that pawn, all grown up."],
+  iPromote: ["And the little pawn that could.", "All that walking paid off.", "Promotion. My pawn's mother would be proud."],
+  youPromote: ["A promotion. Great. Just what I needed.", "Look at that pawn, all grown up.", "It walked the whole board. I'll allow it."],
   idle: [
     "Quiet out here today.",
     "You hear that? That's the sound of me thinking.",
