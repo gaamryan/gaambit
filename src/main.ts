@@ -42,33 +42,38 @@ try { for (const id of JSON.parse(localStorage.getItem("gaambit-lessons") ?? "[]
 
 // The computer thinks in a worker so the page never freezes; if workers are blocked it thinks right here instead.
 let worker: Worker | null = null, askId = 0;
+let watchdog = 0; // a worker that never answers and never errors must not leave the game stuck
 let thinkHere: (() => void) | null = null; // what to do if the worker dies: think on this thread instead
 try {
   worker = new Worker(new URL("./ai-worker.ts", import.meta.url), { type: "module" });
   worker.onerror = (e) => { e.preventDefault(); worker = null; const f = thinkHere; thinkHere = null; f?.(); }; // attached now: a file that fails to load errors before the first move
 } catch { worker = null; }
-function stopThinking(): void { clearTimeout(thinkTimer); askId++; thinking = false; thinkHere = null; }
+function stopThinking(): void { clearTimeout(thinkTimer); clearTimeout(watchdog); askId++; thinking = false; thinkHere = null; }
 function startThinking(): void {
   thinking = true; render();
   const id = ++askId;
   thinkTimer = window.setTimeout(() => {
-    const done = (m: Move | null) => { if (id !== askId) return; thinkHere = null; thinking = false; if (m) play(m); else render(); };
+    const done = (m: Move | null) => { if (id !== askId) return; clearTimeout(watchdog); thinkHere = null; thinking = false; if (m) play(m); else render(); };
     const here = () => done(think(pos, level, rng, seen));
     if (!worker) return here();
     thinkHere = () => { if (id === askId) here(); };
     worker.onmessage = (e: MessageEvent<{ id: number; move: Move | null; rngState: number }>) => { if (e.data.id !== id) return; rng.state = e.data.rngState; done(e.data.move); };
+    watchdog = window.setTimeout(() => { worker?.terminate(); worker = null; thinkHere?.(); }, 20000);
     worker.postMessage({ id, pos, level, rngState: rng.state, seen });
   }, mode === "modern" ? 450 : 150);
 }
 
 // ---- the 3D board (Modern). Loaded only when Modern opens, so Classic and Tutorial stay tiny ----
-let view3d = true, b3: Board3D | null = null, b3Failed = false, animMove: Move | null = null;
-const three = () => mode === "modern" && view3d && !!b3;
+let view3d = true, b3: Board3D | null = null, b3Failed = false, b3Lost = false, animMove: Move | null = null;
+const three = () => mode === "modern" && view3d && !!b3 && !b3Lost;
+/** Whose chair the camera sits in. When a friend game ends it stays with whoever made the last move. */
+const seat = () => (opp === "friend" ? (over ? pos.turn ^ 1 : pos.turn) : WHITE);
 async function open3D(): Promise<void> {
   if (b3 || b3Failed) return;
   try {
     const made = (await import("./board3d.ts")).createBoard3D($<HTMLCanvasElement>("gl"));
     made.onCamera = layout3D;
+    made.onLost = (lost) => { b3Lost = lost; render(); }; // the graphics card let go: play on the flat board until it is back
     b3 = made;
     new ResizeObserver(() => b3?.resize()).observe($("stage"));
   } catch { b3Failed = true; } // no WebGL here: the flat board still works
@@ -122,10 +127,13 @@ const TRACKS: Record<string, string> = { opening: "music/opening.mp3", middlegam
 const players = new Map<string, HTMLAudioElement>(), fades = new Map<string, number>();
 let nowTrack = "", speaking = false;
 const stage = () => { const n = pos.b.reduce((c, x) => c + (x ? 1 : 0), 0); return plies.length < 16 && n >= 28 ? "opening" : n <= 14 ? "endgame" : "middlegame"; };
+// iPhones and iPads ignore a page that sets the volume (it always reads 1), so there we can only start and stop.
+const canFade = (() => { try { const a = new Audio(); a.volume = 0.5; return a.volume === 0.5; } catch { return true; } })();
 function fade(name: string, to: number): void {
   const a = players.get(name);
   if (!a) return;
   clearInterval(fades.get(name));
+  if (!canFade) { if (!to) a.pause(); return; }
   fades.set(name, window.setInterval(() => {
     const d = to - a.volume;
     if (Math.abs(d) <= 0.02) { a.volume = to; clearInterval(fades.get(name)); if (!to) a.pause(); } else a.volume += Math.sign(d) * 0.02;
@@ -133,7 +141,7 @@ function fade(name: string, to: number): void {
 }
 function music(): void {
   clearInterval(musicTimer); musicTimer = 0;
-  const on = mode === "modern" && musicOn && soundOn;
+  const on = mode === "modern" && musicOn && soundOn && !document.hidden && (canFade || !speaking); // no volume control: stop for Duke instead of dipping
   if (Object.keys(TRACKS).length) { // cross-fade to the track for this stage; quieter while Duke is talking
     const want = on ? stage() : "";
     if (want !== nowTrack) {
@@ -141,7 +149,11 @@ function music(): void {
       if (want) {
         let a = players.get(want);
         if (!a) { a = new Audio(new URL(TRACKS[want]!, document.baseURI).href); a.loop = true; a.volume = 0; players.set(want, a); }
-        void a.play().catch(() => { /* the browser wants a click first; the next move will try again */ nowTrack = ""; });
+        const el = a;
+        void a.play().catch(() => { // wants a click first, or the file didn't load: the next move or toggle tries again
+          if (el.error) players.delete(want);
+          if (nowTrack === want && el.paused) nowTrack = "";
+        });
       }
     }
     if (nowTrack) fade(nowTrack, speaking ? 0.1 : 0.32);
@@ -157,24 +169,29 @@ function music(): void {
   }, 280);
 }
 
+document.addEventListener("visibilitychange", () => { if (document.hidden) voice?.pause(); music(); });
+
 // ---- Duke talks. His lines are in duke.ts; each has a recorded clip in public/voice, named <moment>_<number>.mp3 ----
-let voice: HTMLAudioElement | null = null, lastVoice = "";
+let voice: HTMLAudioElement | null = null, lastVoice = "", talkingUntil = 0;
+/** Small talk waits its turn: it never cuts off a line that is still being said. */
+const SMALL = new Set<DukeMoment>(["first", "iTake", "youTake", "iCastle", "youCastle", "idle"]);
 function speak(id: string): void {
-  voice?.pause(); speaking = false;
+  voice?.pause(); speaking = false; talkingUntil = 0;
   lastVoice = id;
   if (!soundOn) return;
+  talkingUntil = performance.now() + 9000; // longer than any line, in case the clip stalls
   try {
     const a = new Audio(new URL(`voice/${id}.mp3`, document.baseURI).href);
     voice = a; a.volume = 0.95;
     a.onplaying = () => { speaking = true; music(); };
-    a.onended = a.onpause = a.onerror = () => { if (voice === a) { speaking = false; music(); } };
-    void a.play().catch(() => { /* no sound allowed yet: the words are still on screen */ });
+    a.onended = a.onpause = a.onerror = () => { if (voice === a) { speaking = false; talkingUntil = 0; music(); } };
+    void a.play().catch(() => { if (voice === a) talkingUntil = 0; /* no sound allowed yet: the words are still on screen */ });
   } catch { /* fine */ }
 }
 let was3d = false;
-let talkLine = "", talkPly = 0, spoke = false, wasOver: Result = "";
+let talkLine = "", talkPly = 0, spoke = false;
 function say(kind: DukeMoment): void {
-  if (mode !== "modern" || opp !== "cpu") return;
+  if (mode !== "modern" || opp !== "cpu" || (SMALL.has(kind) && performance.now() < talkingUntil)) return;
   let bag = bags.get(kind);
   if (!bag?.length) { bag = DUKE[kind].map((_, i) => i); for (let i = bag.length - 1; i > 0; i--) { const j = fxRng.int(0, i); [bag[i], bag[j]] = [bag[j]!, bag[i]!]; } bags.set(kind, bag); } // every line once before any repeats
   const n = bag.pop()!;
@@ -212,7 +229,9 @@ for (let s = 0; s < 64; s++) {
   b.className = "sq" + (((s >> 3) + (s & 7)) & 1 ? " d" : "");
   b.dataset.sq = sqName(s);
   b.setAttribute("role", "gridcell");
+  b.tabIndex = s === 52 ? 0 : -1; // one Tab stop for the whole board, then the arrow keys
   b.addEventListener("click", () => tap(s));
+  b.addEventListener("focus", () => { for (const q of squares) q.tabIndex = q === b ? 0 : -1; });
   board.append(b); squares.push(b);
 }
 
@@ -224,7 +243,7 @@ function render(): void {
   const moves = sel >= 0 ? legal(pos).filter((m) => m.from === sel) : [];
   const chk = inCheck(pos) ? kingSq(pos, pos.turn) : -1;
   const in3d = three();
-  if ($("stage").classList.toggle("three", in3d) !== was3d) { was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else { b3!.side(opp === "friend" ? pos.turn : WHITE, true); requestAnimationFrame(() => b3?.resize()); } }
+  if ($("stage").classList.toggle("three", in3d) !== was3d) { was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else { b3!.side(seat(), true); requestAnimationFrame(() => b3?.resize()); } }
   if (in3d) { b3!.show(pos, { sel, targets: moves.map((m) => m.to), last, check: chk, hint }, animMove); layout3D(); }
   animMove = null;
   $("view").hidden = mode !== "modern" || b3Failed || !b3;
@@ -269,16 +288,17 @@ function render(): void {
   $("moves").innerHTML = plies.reduce((h, p, i) => h + (i % 2 ? "" : `<i>${i / 2 + 1}.</i>`) + `<span>${p.san}</span>`, "");
   $("moves").scrollTop = 1e6;
 
+  const wasPromo = !$("promo").hidden, focusWas = document.activeElement;
   $("promo").hidden = !promoChoices;
   if (promoChoices) $("promo").lastElementChild!.innerHTML = promoChoices.map((m, i) => `<button data-i="${i}" aria-label="${NAMES[m.promo]}">${svg(m.promo | (colorOf(m.piece) << 3))}</button>`).join("");
+  if (promoChoices && !wasPromo) $("promo").querySelector("button")!.focus({ preventScroll: true });
+  if ((wasPromo && !promoChoices && (focusWas === document.body || $("promo").contains(focusWas))) || (focusWas === $("undo") && ($("undo") as HTMLButtonElement).disabled)) squares.find((q) => q.tabIndex === 0)!.focus({ preventScroll: true }); // never drop the keyboard at the top of the page
   $("over").hidden = !over;
   if (over) {
     const won = over === "checkmate" && (opp === "friend" || pos.turn === BLACK);
     $("over-msg").textContent = over === "checkmate" ? (opp === "cpu" ? (won ? "You win!" : "Checkmate") : `${sideName(pos.turn ^ 1)} wins!`) : "Draw";
     $("over-sub").textContent = "";
-    if (wasOver !== over) $("again").focus({ preventScroll: true });
   }
-  wasOver = over;
 
   if (mode === "tutorial") {
     const L = LESSONS[lessonIdx]!;
@@ -305,6 +325,7 @@ function tap(s: number): void {
   const p = pos.b[s]!, only = mode === "tutorial" ? LESSONS[lessonIdx]!.only : 0;
   sel = p && colorOf(p) === pos.turn && s !== sel && (!only || typeOf(p) === only) ? s : -1;
   render();
+  if (sel >= 0 && !legal(pos).some((m) => m.from === sel)) $("status").textContent = `That ${NAMES[typeOf(pos.b[sel]!)]} has no moves right now.`;
 }
 
 function play(m: Move): void {
@@ -330,11 +351,11 @@ function play(m: Move): void {
     else if (plies.length === 1) say("first");
   }
   if (!spoke && !mine && plies.length - talkPly >= 6) say("idle"); // Duke fills a long silence, on his own move
-  else if (!spoke && plies.length - talkPly >= 3) talkLine = ""; // and an old remark doesn't hang over quiet moves
+  else if (!spoke && plies.length - talkPly >= 3 && performance.now() > talkingUntil) talkLine = ""; // and an old remark doesn't hang over quiet moves
   animMove = m;
   render(); slide(m);
   if (three()) { if (over === "checkmate") b3!.celebrate(loser); else if (opp === "friend" && !over) b3!.side(pos.turn); }
-  if (nowTrack) music();
+  music();
   if (cpuTurn()) startThinking();
 }
 
@@ -346,6 +367,7 @@ function newGame(): void {
   voice?.pause();
   say("hello");
   b3?.side(WHITE, true);
+  music();
   render();
 }
 
@@ -356,6 +378,7 @@ function takeBack(): void {
   over = ""; sel = -1; hint = null; last = plies.at(-1)?.move ?? null;
   say("back"); sfx("move"); render();
   if (three() && opp === "friend") b3!.side(pos.turn);
+  music();
   if (cpuTurn()) startThinking();
 }
 
@@ -403,6 +426,7 @@ function go(m: Mode): void {
   else render();
   if (m === "modern") void open3D();
   music();
+  scrollTo(0, 0);
 }
 
 // ---- buttons ----
@@ -440,17 +464,16 @@ $("cmd").addEventListener("submit", (e) => {
   const m = parseMove(pos, box.value);
   if (m) { box.value = ""; play(m); } else { sfx("bad"); $("status").textContent = `"${box.value}" isn't a legal move here.`; box.select(); }
 });
-// In 3D a person clicks the piece they see, and its head is drawn over the square behind it. So ask the picture
-// what is under the pointer and use that, unless only the button's own square makes sense for the piece in hand.
+// In 3D a person clicks the piece they see, and its head is drawn over the square behind it. So ask the picture what
+// is under the pointer, and that piece always wins: never play a move to a square hidden behind the piece you clicked.
 board.addEventListener("click", (e) => {
   if (!three() || e.detail === 0) return; // keyboard "clicks" go to the focused button as usual
+  if (b3!.turning) { e.stopPropagation(); return; } // the board is swinging round: what you aimed at has moved
   const box = board.getBoundingClientRect(), seenSq = b3!.pick(e.clientX - box.left, e.clientY - box.top);
   const btn = (e.target as HTMLElement).closest<HTMLElement>(".sq"), btnSq = btn ? sqOf(btn.dataset.sq!) : -1;
   if (seenSq < 0 || seenSq === btnSq) return;
-  const targets = sel >= 0 ? legal(pos).filter((m) => m.from === sel).map((m) => m.to) : [];
-  const mine = (s: number) => s >= 0 && !!pos.b[s] && colorOf(pos.b[s]!) === pos.turn;
-  const useSeen = targets.length ? targets.includes(seenSq) || (!targets.includes(btnSq) && mine(seenSq)) : mine(seenSq) || btnSq < 0;
-  if (!useSeen) return;
+  const canGo = (s: number) => legal(pos).some((m) => m.from === s);
+  if (sel < 0 && btnSq >= 0 && !canGo(seenSq) && canGo(btnSq)) return; // a boxed-in king's head over the pawn you want
   e.stopPropagation();
   tap(seenSq);
 }, true);
