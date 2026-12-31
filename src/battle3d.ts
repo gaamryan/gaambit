@@ -475,7 +475,8 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
   let raf = 0, lastT = performance.now(), dead = false, byHand = false, tick = 0, dirty = true;
   const api: BattleStage = {
     speed: calm.matches ? "off" : "full",
-    onCamera: () => {}, onCaption: () => {},
+    onCamera: () => {}, onCaption: () => {}, onLost: () => {},
+    get turning() { return angle !== angleTo; },
     get caption() { return caption; },
     get busy() { return staging; },
     show(pos, mk, move, sc) {
@@ -591,6 +592,8 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     if (cam) { aim(); shake = shake > 0.003 ? shake * Math.pow(0.0008, real) : 0; if (zoom === 0 && !shake) api.onCamera(); }
     if (draw) { if (tick % (quality + 1) === 0 || byHand) renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); }
   }
+  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); if (staging) finish(); api.onLost(true); }); // the phone took the graphics away: end the show, play on flat
+  canvas.addEventListener("webglcontextrestored", () => { renderer.shadowMap.needsUpdate = true; dirty = true; api.onLost(false); });
   aim(); raf = requestAnimationFrame(frame);
   return api;
 }
