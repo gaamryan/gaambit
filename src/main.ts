@@ -6,8 +6,12 @@ import { START, WHITE, BLACK, PAWN, QUEEN, KING, fromFen, toFen, legal, make, sa
 import { LESSONS } from "./lessons.ts";
 import { DUKE, type DukeMoment } from "./duke.ts";
 import type { Board3D } from "./board3d.ts";
+import type { BattleStage, FightSpeed, Scene } from "./battle3d.ts";
+import { ATTACKERS, VICTIMS, FIGHTS, fightKey } from "./battle-fights.ts";
+import { heroes } from "./battle-story.ts";
+import { battleSounds } from "./battle-sfx.ts";
 
-type Mode = "menu" | "classic" | "tutorial" | "modern";
+type Mode = "menu" | "classic" | "tutorial" | "modern" | "battle";
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ---- pieces, drawn here so there are no picture files ----
@@ -52,7 +56,7 @@ function startThinking(): void {
   thinking = true; render();
   const id = ++askId;
   thinkTimer = window.setTimeout(() => {
-    const done = (m: Move | null) => { if (id !== askId) return; thinkHere = null; thinking = false; if (m) play(m); else render(); };
+    const done = (m: Move | null) => { if (id !== askId) return; thinkHere = null; afterShow(() => { if (id !== askId) return; thinking = false; if (m) play(m); else render(); }); }; // in Battle, the answer waits for the fight to finish
     const here = () => done(think(pos, level, rng, seen));
     if (!worker) return here();
     thinkHere = () => { if (id === askId) here(); };
@@ -63,7 +67,36 @@ function startThinking(): void {
 
 // ---- the 3D board (Modern). Loaded only when Modern opens, so Classic and Tutorial stay tiny ----
 let view3d = true, b3: Board3D | null = null, b3Failed = false, animMove: Move | null = null;
-const three = () => mode === "modern" && view3d && !!b3;
+const board3 = () => (mode === "modern" ? (view3d ? b3 : null) : mode === "battle" ? bt : null);
+const three = () => !!board3();
+const lively = () => mode === "modern" || mode === "battle"; // music, Duke, a friend on the same screen
+
+// ---- Battle: the stage in battle3d.ts acts out moves that are already made ----
+let bt: BattleStage | null = null, btState: "" | "loading" | "ready" | "failed" = "", btNote = "", battleStart: Pos = fromFen(START);
+let fightSpeed: FightSpeed = matchMedia("(prefers-reduced-motion: reduce)").matches ? "off" : "full";
+const album = new Set<string>();
+try { for (const k of JSON.parse(localStorage.getItem("gaambit-fights") ?? "[]") as string[]) album.add(k); } catch { /* the album just starts empty */ }
+const staging = () => mode === "battle" && !!bt?.busy;
+const afterShow = (fn: () => void) => { if (staging()) bt!.whenIdle(fn); else fn(); };
+async function openBattle(): Promise<void> {
+  if (btState) return;
+  btState = "loading"; btNote = "The armies are getting dressed…"; render();
+  try {
+    const fx = battleSounds(() => { if (!soundOn) return null; ac ??= new AudioContext(); if (ac.state === "suspended") void ac.resume(); return ac; });
+    const made = await (await import("./battle3d.ts")).createBattle($<HTMLCanvasElement>("gl-battle"), (s, v) => { if (mode === "battle") try { fx(s, v); } catch { /* no sound is fine */ } }, (n, all) => { btNote = `The armies are getting dressed… ${Math.round(n / all * 100)}%`; if (mode === "battle") $("note").textContent = btNote; });
+    made.speed = fightSpeed; made.onCamera = layout3D; made.onCaption = () => { if (mode === "battle") $("note").textContent = made.caption; };
+    bt = made; btState = "ready"; btNote = "";
+    new ResizeObserver(() => { if (mode === "battle") bt?.resize(); }).observe($("stage"));
+  } catch (e) { console.warn("Battle could not open", e); btState = "failed"; btNote = "The 3D armies can't be shown here, so this is the flat board."; }
+  render(); if (mode === "battle") bt?.resize();
+}
+function drawAlbum(): void {
+  $("album-count").textContent = `Fight album: ${album.size} of 30`;
+  $("album-grid").innerHTML = ATTACKERS.map((a) => VICTIMS.map((v) => {
+    const got = album.has(fightKey(a, v)), t = FIGHTS[a]![v]!.title;
+    return `<button data-a="${a}" data-v="${v}" ${got ? "" : "disabled"} aria-label="${got ? `Watch ${t}: ${NAMES[a]} takes ${NAMES[v]}` : `Not seen yet: ${NAMES[a]} takes ${NAMES[v]}`}">${svg(a)}${svg(v | 8)}<span>${got ? t : "?"}</span></button>`;
+  }).join("")).join("");
+}
 async function open3D(): Promise<void> {
   if (b3 || b3Failed) return;
   try {
@@ -77,7 +110,7 @@ async function open3D(): Promise<void> {
 function layout3D(): void {
   if (!three()) return;
   for (let s = 0; s < 64; s++) {
-    const box = b3!.project(s, pos.b[s]!), st = squares[s]!.style;
+    const box = board3()!.project(s, pos.b[s]!), st = squares[s]!.style;
     st.left = `${box.left}px`; st.top = `${box.top}px`; st.width = `${box.width}px`; st.height = `${box.height}px`; st.zIndex = String(box.z);
   }
 }
@@ -133,7 +166,7 @@ function fade(name: string, to: number): void {
 }
 function music(): void {
   clearInterval(musicTimer); musicTimer = 0;
-  const on = mode === "modern" && musicOn && soundOn;
+  const on = lively() && musicOn && soundOn;
   if (Object.keys(TRACKS).length) { // cross-fade to the track for this stage; quieter while Duke is talking
     const want = on ? stage() : "";
     if (want !== nowTrack) {
@@ -174,7 +207,7 @@ function speak(id: string): void {
 let was3d = false;
 let talkLine = "", talkPly = 0, spoke = false, wasOver: Result = "";
 function say(kind: DukeMoment): void {
-  if (mode !== "modern" || opp !== "cpu") return;
+  if (!lively() || opp !== "cpu") return;
   let bag = bags.get(kind);
   if (!bag?.length) { bag = DUKE[kind].map((_, i) => i); for (let i = bag.length - 1; i > 0; i--) { const j = fxRng.int(0, i); [bag[i], bag[j]] = [bag[j]!, bag[i]!]; } bags.set(kind, bag); } // every line once before any repeats
   const n = bag.pop()!;
@@ -224,8 +257,16 @@ function render(): void {
   const moves = sel >= 0 ? legal(pos).filter((m) => m.from === sel) : [];
   const chk = inCheck(pos) ? kingSq(pos, pos.turn) : -1;
   const in3d = three();
-  if ($("stage").classList.toggle("three", in3d) !== was3d) { was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else { b3!.side(opp === "friend" ? pos.turn : WHITE, true); requestAnimationFrame(() => b3?.resize()); } }
-  if (in3d) { b3!.show(pos, { sel, targets: moves.map((m) => m.to), last, check: chk, hint }, animMove); layout3D(); }
+  if (in3d !== was3d || ($("stage").dataset.set ?? "") !== mode) {
+    $("stage").classList.toggle("three", in3d); $("stage").dataset.set = mode;
+    was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else { board3()!.side(opp === "friend" ? pos.turn : WHITE, true); requestAnimationFrame(() => board3()?.resize()); }
+  }
+  if (in3d) { const mk = { sel, targets: moves.map((m) => m.to), last, check: chk, hint }; if (mode === "battle") bt!.show(pos, mk, animMove, battleScene()); else b3!.show(pos, mk, animMove); layout3D(); }
+  const show = staging();
+  $("stage").classList.toggle("showing", show);
+  $("note").hidden = mode !== "battle"; $("note").textContent = bt?.caption || btNote;
+  $("fights-wrap").hidden = $("album").hidden = mode !== "battle" || btState === "failed";
+  if (mode === "battle") drawAlbum();
   animMove = null;
   $("view").hidden = mode !== "modern" || b3Failed || !b3;
   $("view").textContent = `View: ${view3d ? "3D" : "flat"}`;
@@ -244,13 +285,13 @@ function render(): void {
     if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
     el.setAttribute("aria-label", `${name}${p ? ` ${sideName(colorOf(p)).toLowerCase()} ${NAMES[typeOf(p)]}` : ""}${stars.has(s) ? " star" : ""}`);
   }
-  $("title").textContent = mode === "classic" ? "GAAMbit Classic" : mode === "modern" ? "GAAMbit Modern" : "GAAMbit Tutorial";
+  $("title").textContent = mode === "classic" ? "GAAMbit Classic" : mode === "modern" ? "GAAMbit Modern" : mode === "battle" ? "GAAMbit Battle" : "GAAMbit Tutorial";
   $("play").hidden = mode === "tutorial";
   $("lesson").hidden = mode !== "tutorial";
-  $("talk").hidden = !(mode === "modern" && opp === "cpu");
+  $("talk").hidden = !(lively() && opp === "cpu");
   $("line").textContent = talkLine;
-  $("opp-wrap").hidden = mode !== "modern";
-  $("music").hidden = mode !== "modern";
+  $("opp-wrap").hidden = !lively();
+  $("music").hidden = !lively();
   $("cmd").hidden = mode !== "classic";
   $("level").parentElement!.hidden = opp === "friend";
   $("hint").hidden = opp === "friend";
@@ -260,6 +301,7 @@ function render(): void {
 
   let status: string;
   if (mode === "tutorial") status = lessonDone ? "Lesson complete!" : lessonNote || (stars.size ? `Stars left: ${stars.size}` : "Your move");
+  else if (show && over) status = "…"; // no spoilers while the last fight is on
   else if (over === "checkmate") status = `Checkmate. ${sideName(pos.turn ^ 1)} wins.`;
   else if (over) status = "Draw: " + ({ stalemate: "stalemate", fifty: "fifty moves without progress", repetition: "same position three times", material: "not enough pieces to win" } as Record<string, string>)[over];
   else if (thinking) status = "Black is thinking…";
@@ -271,14 +313,14 @@ function render(): void {
 
   $("promo").hidden = !promoChoices;
   if (promoChoices) $("promo").lastElementChild!.innerHTML = promoChoices.map((m, i) => `<button data-i="${i}" aria-label="${NAMES[m.promo]}">${svg(m.promo | (colorOf(m.piece) << 3))}</button>`).join("");
-  $("over").hidden = !over;
-  if (over) {
+  $("over").hidden = !over || show;
+  if (over && !show) {
     const won = over === "checkmate" && (opp === "friend" || pos.turn === BLACK);
     $("over-msg").textContent = over === "checkmate" ? (opp === "cpu" ? (won ? "You win!" : "Checkmate") : `${sideName(pos.turn ^ 1)} wins!`) : "Draw";
     $("over-sub").textContent = "";
     if (wasOver !== over) $("again").focus({ preventScroll: true });
   }
-  wasOver = over;
+  wasOver = show ? "" : over;
 
   if (mode === "tutorial") {
     const L = LESSONS[lessonIdx]!;
@@ -291,13 +333,18 @@ function render(): void {
 }
 
 function slide(m: Move): void {
-  if (mode === "classic" || three() || matchMedia("(prefers-reduced-motion: reduce)").matches) return; // 1986 pieces just appear
+  if (mode === "classic" || mode === "battle" && !!bt || three() || matchMedia("(prefers-reduced-motion: reduce)").matches) return; // 1986 pieces just appear
   const piece = squares[m.to]!.querySelector("svg"), size = squares[0]!.clientWidth;
-  piece?.animate([{ transform: `translate(${((m.from & 7) - (m.to & 7)) * size}px,${((m.from >> 3) - (m.to >> 3)) * size}px)` }, { transform: "none" }], { duration: mode === "modern" ? 240 : 160, easing: "cubic-bezier(.2,.8,.3,1)" });
+  piece?.animate([{ transform: `translate(${((m.from & 7) - (m.to & 7)) * size}px,${((m.from >> 3) - (m.to >> 3)) * size}px)` }, { transform: "none" }], { duration: lively() ? 240 : 160, easing: "cubic-bezier(.2,.8,.3,1)" });
 }
 
 // ---- playing ----
+function battleScene(): Scene {
+  const ms = plies.map((p) => p.move);
+  return { over, heroes: heroes(battleStart, ms), before: heroes(battleStart, ms.slice(0, -1)) };
+}
 function tap(s: number): void {
+  if (staging()) { bt!.skip(); return; } // a tap during a fight skips it
   if (mode === "menu" || over || thinking || lessonDone || promoChoices || cpuTurn()) return;
   const moves = sel >= 0 ? legal(pos).filter((m) => m.from === sel && m.to === s) : [];
   if (moves.length > 1) { promoChoices = moves; render(); return; }
@@ -318,6 +365,16 @@ function play(m: Move): void {
   const mine = opp === "friend" || colorOf(m.piece) === WHITE, loser = kingSq(pos, pos.turn);
   spoke = false;
   if (m.cap) burst(m.to);
+  if (mode === "battle" && m.cap && btState === "ready") { album.add(fightKey(typeOf(m.piece), typeOf(m.cap))); try { localStorage.setItem("gaambit-fights", JSON.stringify([...album])); } catch { /* fine */ } }
+  animMove = m;
+  if (mode === "battle") render(); // the show starts now; the rest waits for its end
+  const id = ++playId;
+  afterShow(() => { if (id === playId) landed(m, mine, loser); });
+  if (mode === "battle" && cpuTurn()) startThinking(); // it thinks during the fight
+}
+let playId = 0;
+/** What happens once the piece has arrived: the sound, Duke, the camera and the reply. */
+function landed(m: Move, mine: boolean, loser: number): void {
   if (over === "checkmate") { sfx(mine ? "win" : "lose"); say(mine ? "lose" : "win"); burst(loser, 60); }
   else if (over) { sfx("check"); say("draw"); }
   else if (inCheck(pos)) { sfx("check"); say(mine ? "youCheck" : "iCheck"); }
@@ -331,31 +388,30 @@ function play(m: Move): void {
   }
   if (!spoke && !mine && plies.length - talkPly >= 6) say("idle"); // Duke fills a long silence, on his own move
   else if (!spoke && plies.length - talkPly >= 3) talkLine = ""; // and an old remark doesn't hang over quiet moves
-  animMove = m;
   render(); slide(m);
-  if (three()) { if (over === "checkmate") b3!.celebrate(loser); else if (opp === "friend" && !over) b3!.side(pos.turn); }
+  if (three()) { if (over === "checkmate") { if (mode === "modern") b3!.celebrate(loser); } else if (opp === "friend" && !over) board3()!.side(pos.turn); }
   if (nowTrack) music();
-  if (cpuTurn()) startThinking();
+  if (cpuTurn() && mode !== "battle") startThinking();
 }
 
 function newGame(): void {
-  stopThinking();
+  stopThinking(); playId++;
   rng = new Rng(seed);
-  pos = fromFen(START); plies = []; seen = [repKey(pos)];
+  pos = battleStart = fromFen(START); plies = []; seen = [repKey(pos)];
   sel = -1; last = null; hint = null; over = ""; promoChoices = null; stars = new Set(); talkLine = ""; lessonDone = false; lessonNote = "";
   voice?.pause();
   say("hello");
-  b3?.side(WHITE, true);
+  board3()?.side(WHITE, true);
   render();
 }
 
 function takeBack(): void {
   if (thinking || !plies.length) return;
-  promoChoices = null;
+  promoChoices = null; playId++;
   for (let n = opp === "cpu" && pos.turn === WHITE && plies.length > 1 ? 2 : 1; n > 0 && plies.length; n--) { pos = plies.pop()!.before; seen.pop(); }
   over = ""; sel = -1; hint = null; last = plies.at(-1)?.move ?? null;
   say("back"); sfx("move"); render();
-  if (three() && opp === "friend") b3!.side(pos.turn);
+  if (three() && opp === "friend") board3()!.side(pos.turn);
   if (cpuTurn()) startThinking();
 }
 
@@ -394,14 +450,16 @@ function afterLessonMove(m: Move): void {
 }
 
 function go(m: Mode): void {
-  stopThinking();
+  stopThinking(); playId++;
+  bt?.skip();
   mode = m;
-  if (m !== "modern") { opp = "cpu"; voice?.pause(); }
+  if (!lively()) { opp = "cpu"; voice?.pause(); }
   ($("opp") as HTMLSelectElement).value = opp;
   if (m === "tutorial") { const first = LESSONS.findIndex((l) => !lessonsDone.has(l.id)); startLesson(first < 0 ? 0 : first); }
   else if (m !== "menu") newGame();
   else render();
   if (m === "modern") void open3D();
+  if (m === "battle") void openBattle();
   music();
 }
 
@@ -414,12 +472,24 @@ $("opp").addEventListener("change", (e) => { opp = (e.target as HTMLSelectElemen
 $("play-classic").addEventListener("click", () => go("classic"));
 $("play-tutorial").addEventListener("click", () => go("tutorial"));
 $("play-modern").addEventListener("click", () => go("modern"));
+$("play-battle").addEventListener("click", () => go("battle"));
+$("fights").addEventListener("change", (e) => { fightSpeed = (e.target as HTMLSelectElement).value as FightSpeed; if (bt) bt.speed = fightSpeed; });
+($("fights") as HTMLSelectElement).value = fightSpeed;
+$("album-grid").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest("button");
+  if (!b || !bt || thinking) return;
+  if (staging()) bt.skip();
+  const speed = bt.speed; bt.speed = "full"; // the album always shows the whole fight
+  bt.replay(Number(b.dataset.a), Number(b.dataset.v) | 8); render();
+  bt.whenIdle(() => { bt!.speed = fightSpeed ?? speed; render(); });
+  $("stage").scrollIntoView({ block: "nearest" });
+});
 $("back").addEventListener("click", () => go("menu"));
 $("new").addEventListener("click", newGame);
 $("again").addEventListener("click", newGame);
 $("undo").addEventListener("click", takeBack);
 $("hint").addEventListener("click", () => {
-  if (over || thinking || cpuTurn() || promoChoices) return;
+  if (over || thinking || cpuTurn() || promoChoices || staging()) return;
   hint = think(pos, 2, new Rng(1)); sel = -1; say("hint"); render();
 });
 $("sound").addEventListener("click", () => { soundOn = !soundOn; if (!soundOn) voice?.pause(); music(); render(); });
@@ -443,8 +513,9 @@ $("cmd").addEventListener("submit", (e) => {
 // In 3D a person clicks the piece they see, and its head is drawn over the square behind it. So ask the picture
 // what is under the pointer and use that, unless only the button's own square makes sense for the piece in hand.
 board.addEventListener("click", (e) => {
+  if (staging()) { e.stopPropagation(); bt!.skip(); return; } // anywhere on the picture skips a fight
   if (!three() || e.detail === 0) return; // keyboard "clicks" go to the focused button as usual
-  const box = board.getBoundingClientRect(), seenSq = b3!.pick(e.clientX - box.left, e.clientY - box.top);
+  const box = board.getBoundingClientRect(), seenSq = board3()!.pick(e.clientX - box.left, e.clientY - box.top);
   const btn = (e.target as HTMLElement).closest<HTMLElement>(".sq"), btnSq = btn ? sqOf(btn.dataset.sq!) : -1;
   if (seenSq < 0 || seenSq === btnSq) return;
   const targets = sel >= 0 ? legal(pos).filter((m) => m.from === sel).map((m) => m.to) : [];
@@ -471,10 +542,14 @@ window.__GAME__ = {
   state: () => ({
     mode, turn: pos.turn === WHITE ? "w" : "b", ply: plies.length, fen: toFen(pos), over: !!over, result: over, check: inCheck(pos), thinking,
     level, opp, sel: sel < 0 ? "" : sqName(sel), pieces: pos.b.reduce((n, x) => n + (x ? 1 : 0), 0), lastMove: plies.at(-1)?.san ?? "",
-    lesson: lessonIdx, stars: stars.size, lessonMoves, lessonDone, lessonsDone: lessonsDone.size, promo: !!promoChoices, talk: talkLine, view: three() ? "3d" : "flat", sound: soundOn, music: musicOn && (!!musicTimer || !!nowTrack), track: nowTrack, voice: lastVoice,
+    lesson: lessonIdx, stars: stars.size, lessonMoves, lessonDone, lessonsDone: lessonsDone.size, promo: !!promoChoices, talk: talkLine, staging: staging(), caption: bt?.caption ?? "", battle: btState, fights: fightSpeed, album: album.size, view: three() ? "3d" : "flat", sound: soundOn, music: musicOn && (!!musicTimer || !!nowTrack), track: nowTrack, voice: lastVoice,
   }),
   debug: {
-    position(fen: string) { stopThinking(); b3?.side(WHITE, true); pos = fromFen(fen); plies = []; seen = [repKey(pos)]; over = result(pos, seen); sel = -1; last = null; render(); },
+    position(fen: string) { stopThinking(); playId++; board3()?.side(WHITE, true); pos = battleStart = fromFen(fen); plies = []; seen = [repKey(pos)]; over = result(pos, seen); sel = -1; last = null; render(); },
+    /** Battle: act out a matchup, by piece number (1 pawn to 6 king). */
+    fight(a: number, v: number, black = false) { bt?.replay(a | (black ? 8 : 0), v | (black ? 0 : 8)); render(); bt?.whenIdle(render); },
+    /** Battle: stop the clock and move it by hand. */
+    async step(seconds: number, dt = 1 / 30) { for (let t = 0; t < seconds; t += dt) { bt?.step(dt, t + dt >= seconds); await null; await null; await null; } },
     lesson(i: number) { mode = "tutorial"; startLesson(i); },
     kings: () => [kingSq(pos, WHITE), kingSq(pos, BLACK)].map(sqName), pawn: PAWN, king: KING,
   },

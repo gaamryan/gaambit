@@ -46,6 +46,7 @@ if (a.dir) {
 async function open() {
   const args = ["--autoplay-policy=no-user-gesture-required"];
   for (const channel of ["chromium", "chrome", "msedge"]) try { return await chromium.launch({ channel, headless: !a.headed, args }); } catch {}
+  for (const executablePath of [process.env.PLAYTEST_BROWSER, "/opt/pw-browsers/chromium"].filter(Boolean)) try { return await chromium.launch({ executablePath, headless: !a.headed, args }); } catch {} // the cloud machine's own browser
   throw Error("No browser found. Run: npx playwright install chromium");
 }
 const report = { url, when: new Date().toISOString(), views: {} };

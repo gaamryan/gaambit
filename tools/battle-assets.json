@@ -1,0 +1,34 @@
+{
+  "MODELS": [
+    "kaykit-adventurers/ranger.glb", "kaykit-adventurers/ranger_texture.png",
+    "kaykit-adventurers/knight.glb", "kaykit-adventurers/knight_texture.png",
+    "kaykit-adventurers/rogue-hooded.glb", "kaykit-adventurers/rogue_texture.png",
+    "kaykit-adventurers/mage.glb", "kaykit-adventurers/mage_texture.png",
+    "kaykit-adventurers/engineer.glb", "kaykit-adventurers/engineer_texture.png",
+    "kaykit-adventurers/barbarian-large.glb", "kaykit-adventurers/barbarian_texture.png",
+    "kaykit-skeletons/skeleton-minion.glb", "kaykit-skeletons/skeleton-rogue.glb", "kaykit-skeletons/skeleton-mage.glb",
+    "kaykit-skeletons/necromancer.glb", "kaykit-skeletons/skeleton-warrior.glb", "kaykit-skeletons/skeleton-golem.glb",
+    "kaykit-skeletons/skeleton_texture_A.png",
+    "kaykit-weapons/weapons_bits_texture.png",
+    "kaykit-weapons/spear-a.glb", "kaykit-weapons/shield-b.glb", "kaykit-weapons/sword-e.glb", "kaykit-weapons/staff-d.glb",
+    "kaykit-weapons/wand-a.glb", "kaykit-weapons/sword-2handed-color.glb", "kaykit-weapons/skeleton-blade.glb",
+    "kaykit-weapons/skeleton-shield-small-a.glb", "kaykit-weapons/skeleton-axe.glb", "kaykit-weapons/skeleton-staff.glb",
+    "kaykit-weapons/skeleton-scythe.glb", "kaykit-weapons/skeleton-golem-axe.glb",
+    "kaykit-hexagon/horse-f.glb", "kaykit-hexagon/horse-saddle.glb", "kaykit-hexagon/horse-g.glb", "kaykit-hexagon/building-tower-base.glb",
+    "kaykit-hexagon/hexagons_medieval.png"
+  ],
+  "CLIPS": {
+    "rig-medium-general.glb": ["Death_A", "Death_B", "Hit_A", "Hit_B", "Idle_A", "Idle_B", "Interact", "PickUp", "Throw", "Spawn_Air"],
+    "rig-medium-movement-basic.glb": ["Running_A", "Running_B", "Walking_A", "Walking_C", "Jump_Full_Short"],
+    "rig-medium-movement-advanced.glb": ["Dodge_Backward", "Dodge_Left", "Dodge_Right", "Dodge_Forward", "Sneaking", "Crouching", "Walking_Backwards"],
+    "rig-medium-combat-melee.glb": ["Melee_1H_Attack_Chop", "Melee_1H_Attack_Jump_Chop", "Melee_1H_Attack_Slice_Diagonal", "Melee_1H_Attack_Slice_Horizontal", "Melee_1H_Attack_Stab", "Melee_2H_Attack_Chop", "Melee_2H_Attack_Slice", "Melee_2H_Attack_Spin", "Melee_2H_Attack_Spinning", "Melee_2H_Idle", "Melee_Block", "Melee_Block_Hit", "Melee_Blocking", "Melee_Block_Attack", "Melee_Unarmed_Attack_Kick", "Melee_Unarmed_Attack_Punch_A"],
+    "rig-medium-combat-ranged.glb": ["Ranged_Magic_Raise", "Ranged_Magic_Shoot", "Ranged_Magic_Spellcasting", "Ranged_Magic_Summon"],
+    "rig-medium-simulation.glb": ["Cheering", "Waving", "Push_Ups", "Sit_Floor_Down", "Sit_Floor_Idle", "Sit_Floor_StandUp", "Sit_Chair_Idle", "Lie_Down", "Lie_Idle"],
+    "rig-medium-special.glb": ["Skeletons_Death", "Skeletons_Taunt", "Skeletons_Idle", "Skeletons_Awaken_Floor"],
+    "rig-large-combat-melee.glb": ["Melee_2H_Attack", "Melee_2H_Slam", "Melee_Block", "Melee_Block_Hit", "Melee_Blocking", "Melee_Unarmed_Idle", "Melee_Unarmed_Kick", "Melee_Unarmed_Punch", "Melee_Unarmed_Smash"],
+    "rig-large-general.glb": ["Death_A", "Hit_A", "Idle_A", "Idle_B"],
+    "rig-large-movement-advanced.glb": ["Dodge_Backwards", "Dodge_Left"],
+    "rig-large-movement-basic.glb": ["Running_A", "Walking_A"],
+    "rig-large-simulation.glb": ["Flexing"]
+  }
+}

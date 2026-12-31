@@ -75,5 +75,33 @@
     "where": "public/voice/*.mp3 (68 clips, cut by tools/duke-voice.mjs)",
     "made": "ElevenLabs eleven_v4, library voice \"Dusty - Rugged & Gritty\" (7GQ1TcfMyNQDvJ7b012K), Ryan's Pro plan, Dec 30 2026, flow 6hd2wYJw7ds1mP6loRtD. About 1,700 credits",
     "rights": "Ryan's ElevenLabs account (paid plan). A library voice: check its terms before any public or paid release"
+  },
+  {
+    "id": "battle-models",
+    "kind": "model",
+    "where": "public/battle/ (copied and trimmed by tools/battle-assets.mjs)",
+    "made": "KayKit Adventurers, Skeletons, Character Animations, Fantasy Weapons Bits and Medieval Hexagon Pack, by Kay Lousberg (www.kaylousberg.com). Taken Dec 31 2026 from the npm package @nice2dev/assets-3d-games 1.1.0, whose notices quote the CC0 license. Free, nothing paid",
+    "rights": "CC0 1.0. Credit not required; we give it"
+  },
+  {
+    "id": "battle-extras",
+    "kind": "model",
+    "where": "src/battle-cast.ts, src/battle3d.ts",
+    "made": "Crowns, mitres, recolouring and effects made in code by the studio, Dec 31 2026",
+    "rights": "ours"
+  },
+  {
+    "id": "battle-sounds",
+    "kind": "sound",
+    "where": "src/battle-sfx.ts",
+    "made": "Generated in the browser with Web Audio, Dec 31 2026",
+    "rights": "ours"
+  },
+  {
+    "id": "battle-fights",
+    "kind": "text",
+    "where": "src/battle-fights.ts, src/battle-story.ts",
+    "made": "Written by the studio, Dec 31 2026",
+    "rights": "ours"
   }
 ]
