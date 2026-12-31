@@ -14,6 +14,7 @@ A chess game for Ryan's Game Dev Studio: a modern take on and homage to The Ches
 - Play (private to Ryan): https://claude.ai/artifact/XpwmGvnDBr7NQCZtw4i5NA, artifact slug `f9a3ddb9-27d6-4ee7-9667-b9dca3b4a473`. To update: `npm run build`, then publish every file in `dist/` to that slug in replace mode.
 - Game page and plan: `games/gaambit.md` in https://github.com/gaamryan/game-studio (also `docs/how-we-work.md`, `docs/lessons.md`, `docs/playtesting.md`).
 - Studio agents: `gaam-portfolio-manager` skill; the lead is `game-studio`, with nine specialists. Game work is always checked by `game-playtester`, never by whoever made it.
+- claude.ai Project for this game: https://claude.ai/code/project/chan_014qB9Q4QEjTukKa6LzMfnFs (created Dec 30, 2026).
 - Status board and org chart: `portfolio/STATUS.md` in https://github.com/gaamryan/gaam-hq.
 
 ## Ryan's decisions so far
