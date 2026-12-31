@@ -21,10 +21,10 @@
     "rights": "ours"
   },
   {
-    "id": "music",
+    "id": "music-fallback",
     "kind": "music",
     "where": "src/main.ts (music)",
-    "made": "Four-chord loop generated in the browser, Dec 30 2026",
+    "made": "Four-chord loop generated in the browser, Dec 30 2026. Only plays if no tracks are listed",
     "rights": "ours"
   },
   {
@@ -47,5 +47,33 @@
     "where": "src/duke.ts",
     "made": "Written by the studio, Dec 30 2026",
     "rights": "ours"
+  },
+  {
+    "id": "music-opening",
+    "kind": "music",
+    "where": "public/music/opening.mp3",
+    "made": "Suno v6.1, Ryan's Premier plan, Dec 30 2026. \"GAAMbit: Riverfront Opening\", take 1, clip 4b94ef29-9abd-48c6-83ab-126de8b91848. Instrumental. Re-encoded to 96k",
+    "rights": "Ryan's Suno account (paid plan at time of making). Check Suno's terms before any public or paid release"
+  },
+  {
+    "id": "music-middlegame",
+    "kind": "music",
+    "where": "public/music/middlegame.mp3",
+    "made": "Suno v6.1, Dec 30 2026. \"GAAMbit: Middlegame\", take 1, clip 204a3f23-3bef-455f-8136-c3a80f18b0b3. Instrumental. Re-encoded to 96k",
+    "rights": "as music-opening"
+  },
+  {
+    "id": "music-endgame",
+    "kind": "music",
+    "where": "public/music/endgame.mp3",
+    "made": "Suno v6.1, Dec 30 2026. \"GAAMbit: Endgame\", take 1, clip 147e3a53-ffe6-4b4d-a2fb-52e8ef9f1c21. Instrumental. Re-encoded to 96k",
+    "rights": "as music-opening"
+  },
+  {
+    "id": "duke-voice",
+    "kind": "voice",
+    "where": "public/voice/*.mp3 (68 clips, cut by tools/duke-voice.mjs)",
+    "made": "ElevenLabs eleven_v4, library voice \"Dusty - Rugged & Gritty\" (7GQ1TcfMyNQDvJ7b012K), Ryan's Pro plan, Dec 30 2026, flow 6hd2wYJw7ds1mP6loRtD. About 1,700 credits",
+    "rights": "Ryan's ElevenLabs account (paid plan). A library voice: check its terms before any public or paid release"
   }
 ]

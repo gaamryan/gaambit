@@ -28,7 +28,7 @@ let mode: Mode = "menu";
 let seed = Number(new URLSearchParams(location.search).get("seed")) || 1;
 let rng = new Rng(seed);
 const fxRng = new Rng(Date.now()); // sparkles and which line Duke says: never changes the game, and different every visit
-const bags = new Map<DukeMoment, string[]>();
+const bags = new Map<DukeMoment, number[]>();
 let pos: Pos = fromFen(START);
 let plies: { before: Pos; move: Move; san: string }[] = [];
 let seen: string[] = [];
@@ -117,9 +117,37 @@ function sfx(kind: "move" | "take" | "check" | "win" | "lose" | "bad" | "star"):
 // Music: a slow four-chord loop of plucked notes. Our own, generated as it plays.
 const CHORDS = [[220, 261.6, 329.6, 440], [174.6, 220, 261.6, 349.2], [130.8, 196, 261.6, 329.6], [196, 246.9, 293.7, 392]];
 let musicTimer = 0, beat = 0;
+// Recorded tracks, one per stage of the game, in public/music. If this list is ever empty, the generated loop below plays instead.
+const TRACKS: Record<string, string> = { opening: "music/opening.mp3", middlegame: "music/middlegame.mp3", endgame: "music/endgame.mp3" };
+const players = new Map<string, HTMLAudioElement>(), fades = new Map<string, number>();
+let nowTrack = "", speaking = false;
+const stage = () => { const n = pos.b.reduce((c, x) => c + (x ? 1 : 0), 0); return plies.length < 16 && n >= 28 ? "opening" : n <= 14 ? "endgame" : "middlegame"; };
+function fade(name: string, to: number): void {
+  const a = players.get(name);
+  if (!a) return;
+  clearInterval(fades.get(name));
+  fades.set(name, window.setInterval(() => {
+    const d = to - a.volume;
+    if (Math.abs(d) <= 0.02) { a.volume = to; clearInterval(fades.get(name)); if (!to) a.pause(); } else a.volume += Math.sign(d) * 0.02;
+  }, 60));
+}
 function music(): void {
   clearInterval(musicTimer); musicTimer = 0;
-  if (mode !== "modern" || !musicOn || !soundOn) return;
+  const on = mode === "modern" && musicOn && soundOn;
+  if (Object.keys(TRACKS).length) { // cross-fade to the track for this stage; quieter while Duke is talking
+    const want = on ? stage() : "";
+    if (want !== nowTrack) {
+      fade(nowTrack, 0); nowTrack = want;
+      if (want) {
+        let a = players.get(want);
+        if (!a) { a = new Audio(new URL(TRACKS[want]!, document.baseURI).href); a.loop = true; a.volume = 0; players.set(want, a); }
+        void a.play().catch(() => { /* the browser wants a click first; the next move will try again */ nowTrack = ""; });
+      }
+    }
+    if (nowTrack) fade(nowTrack, speaking ? 0.1 : 0.32);
+    return;
+  }
+  if (!on) return;
   musicTimer = window.setInterval(() => {
     if (document.hidden) return;
     const chord = CHORDS[(beat >> 3) % 4]!, i = beat % 8;
@@ -129,14 +157,29 @@ function music(): void {
   }, 280);
 }
 
-// ---- Duke talks (text now; a recorded voice is a later, paid step). His lines are in duke.ts ----
+// ---- Duke talks. His lines are in duke.ts; each has a recorded clip in public/voice, named <moment>_<number>.mp3 ----
+let voice: HTMLAudioElement | null = null, lastVoice = "";
+function speak(id: string): void {
+  voice?.pause(); speaking = false;
+  lastVoice = id;
+  if (!soundOn) return;
+  try {
+    const a = new Audio(new URL(`voice/${id}.mp3`, document.baseURI).href);
+    voice = a; a.volume = 0.95;
+    a.onplaying = () => { speaking = true; music(); };
+    a.onended = a.onpause = a.onerror = () => { if (voice === a) { speaking = false; music(); } };
+    void a.play().catch(() => { /* no sound allowed yet: the words are still on screen */ });
+  } catch { /* fine */ }
+}
 let was3d = false;
 let talkLine = "", talkPly = 0, spoke = false, wasOver: Result = "";
 function say(kind: DukeMoment): void {
   if (mode !== "modern" || opp !== "cpu") return;
   let bag = bags.get(kind);
-  if (!bag?.length) { bag = [...DUKE[kind]]; for (let i = bag.length - 1; i > 0; i--) { const j = fxRng.int(0, i); [bag[i], bag[j]] = [bag[j]!, bag[i]!]; } bags.set(kind, bag); } // every line once before any repeats
-  talkLine = bag.pop()!; talkPly = plies.length; spoke = true;
+  if (!bag?.length) { bag = DUKE[kind].map((_, i) => i); for (let i = bag.length - 1; i > 0; i--) { const j = fxRng.int(0, i); [bag[i], bag[j]] = [bag[j]!, bag[i]!]; } bags.set(kind, bag); } // every line once before any repeats
+  const n = bag.pop()!;
+  talkLine = DUKE[kind][n]!; talkPly = plies.length; spoke = true;
+  speak(`${kind}_${n}`);
 }
 
 // ---- sparkles on a capture (Modern) ----
@@ -291,6 +334,7 @@ function play(m: Move): void {
   animMove = m;
   render(); slide(m);
   if (three()) { if (over === "checkmate") b3!.celebrate(loser); else if (opp === "friend" && !over) b3!.side(pos.turn); }
+  if (nowTrack) music();
   if (cpuTurn()) startThinking();
 }
 
@@ -299,6 +343,7 @@ function newGame(): void {
   rng = new Rng(seed);
   pos = fromFen(START); plies = []; seen = [repKey(pos)];
   sel = -1; last = null; hint = null; over = ""; promoChoices = null; stars = new Set(); talkLine = ""; lessonDone = false; lessonNote = "";
+  voice?.pause();
   say("hello");
   b3?.side(WHITE, true);
   render();
@@ -351,7 +396,7 @@ function afterLessonMove(m: Move): void {
 function go(m: Mode): void {
   stopThinking();
   mode = m;
-  if (m !== "modern") opp = "cpu";
+  if (m !== "modern") { opp = "cpu"; voice?.pause(); }
   ($("opp") as HTMLSelectElement).value = opp;
   if (m === "tutorial") { const first = LESSONS.findIndex((l) => !lessonsDone.has(l.id)); startLesson(first < 0 ? 0 : first); }
   else if (m !== "menu") newGame();
@@ -377,7 +422,7 @@ $("hint").addEventListener("click", () => {
   if (over || thinking || cpuTurn() || promoChoices) return;
   hint = think(pos, 2, new Rng(1)); sel = -1; say("hint"); render();
 });
-$("sound").addEventListener("click", () => { soundOn = !soundOn; music(); render(); });
+$("sound").addEventListener("click", () => { soundOn = !soundOn; if (!soundOn) voice?.pause(); music(); render(); });
 $("music").addEventListener("click", () => { musicOn = !musicOn; music(); render(); });
 $("steps").addEventListener("click", (e) => { const b = (e.target as HTMLElement).closest("button"); if (b) startLesson(Number(b.dataset.l)); });
 $("view").addEventListener("click", () => { view3d = !view3d; render(); });
@@ -426,7 +471,7 @@ window.__GAME__ = {
   state: () => ({
     mode, turn: pos.turn === WHITE ? "w" : "b", ply: plies.length, fen: toFen(pos), over: !!over, result: over, check: inCheck(pos), thinking,
     level, opp, sel: sel < 0 ? "" : sqName(sel), pieces: pos.b.reduce((n, x) => n + (x ? 1 : 0), 0), lastMove: plies.at(-1)?.san ?? "",
-    lesson: lessonIdx, stars: stars.size, lessonMoves, lessonDone, lessonsDone: lessonsDone.size, promo: !!promoChoices, talk: talkLine, view: three() ? "3d" : "flat", sound: soundOn, music: musicOn && !!musicTimer,
+    lesson: lessonIdx, stars: stars.size, lessonMoves, lessonDone, lessonsDone: lessonsDone.size, promo: !!promoChoices, talk: talkLine, view: three() ? "3d" : "flat", sound: soundOn, music: musicOn && (!!musicTimer || !!nowTrack), track: nowTrack, voice: lastVoice,
   }),
   debug: {
     position(fen: string) { stopThinking(); b3?.side(WHITE, true); pos = fromFen(fen); plies = []; seen = [repKey(pos)]; over = result(pos, seen); sel = -1; last = null; render(); },
