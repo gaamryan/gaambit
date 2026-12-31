@@ -276,7 +276,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
       const h = prop(new THREE.Group()); h.position.set(x, 0, z); h.rotation.y = v.root.rotation.y + Math.PI * 0.8; h.add(horse); horse.position.set(0, 0, 0);
       const a = h.rotation.y; void tween(1.5, (k) => { h.position.set(x + Math.sin(a) * k * 9, Math.abs(Math.sin(k * 26)) * 0.18 - (k > 0.5 ? (k - 0.5) * 3 : 0), z + Math.cos(a) * k * 9); h.rotation.x = Math.sin(k * 26) * 0.16; }).then(() => scene.remove(h));
     };
-    const fly = async (hx: number, hz: number, dur = 1.35) => { sound("slide"); v.play("Death_A", { fade: 0.05, rate: 0.7 }); await tween(dur, (k) => { const e = 1 - (1 - k) ** 1.7; p.set(x + hx * 3.4 * e, 5.2 * k - 3.6 * k * k, z + hz * 3.4 * e); b.rotation.x = -k * 13; b.scale.setScalar(1 - k * k * 0.85); }); gone(); };
+    const fly = async (hx: number, hz: number, dur = 1.2) => { sound("slide"); v.play("Death_A", { fade: 0.05, rate: 0.7 }); if (focus) focus.wide = 0.8; await tween(dur, (k) => { const e = 1 - (1 - k) ** 1.7; p.set(x + hx * 2.3 * e, 5.2 * k - 3.6 * k * k, z + hz * 2.3 * e); b.rotation.x = -k * 13; b.scale.setScalar(1 - k * k * 0.85); }); gone(); };
     switch (how) {
       case "fall": {
         bolts(v.dismount());
@@ -284,7 +284,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
         const t = v.play(bones ? "Skeletons_Death" : "Death_A", { rate: bones ? 1.6 : 1 });
         await wait(Math.min(t, 1.1)); sound("thud", 0.6); dust(x, z); await wait(0.35); await tween(0.4, (k) => { p.y = -0.7 * k; }); gone(); break;
       }
-      case "launch": sound("boom", 0.6); shake = 0.12; dust(x, z, 8); await fly(dx, dz); burst(x + dx * 3.4, 1.8, z + dz * 3.4, 24, [0xffffff, 0xffd23f], 1, 0); sound("chime", 0.6); await wait(0.15); break;
+      case "launch": sound("boom", 0.6); shake = 0.12; dust(x, z, 8); await fly(dx, dz); burst(x + dx * 2.3, 1.7, z + dz * 2.3, 24, [0xffffff, 0xffd23f], 1, 0); sound("chime", 0.6); await wait(0.15); break;
       case "throwoff": {
         const horse = v.dismount(); sound("bonk"); bolts(horse); v.play("Death_A", { fade: 0.05, rate: 0.9 });
         await tween(0.75, (k) => { p.set(x + dx * 1.1 * k, 0.4 * (1 - k) + Math.sin(Math.PI * k) * 1.5, z + dz * 1.1 * k); b.rotation.x = -k * Math.PI * 2; });
@@ -371,13 +371,13 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     if (!k) return;
     k.acting = true; k.mood = ""; seated = true;
     const p = k.root.position, home = k.root.rotation.y;
-    focus = { x: p.x, z: p.z, side: home + 0.35 };
+    const near = at[by], ex = (near?.root.position.x ?? 99) - p.x, ez = (near?.root.position.z ?? 99) - p.z, foe = full && near !== k && Math.hypot(ex, ez) < 2.4 ? near : null;
+    focus = foe ? { x: p.x + ex / 2, z: p.z + ez / 2, side: Math.atan2(ex, ez) + Math.PI / 2, on: [k, foe] } : { x: p.x, z: p.z, side: home + 0.35 }; // from the side when the two are close, so neither hides the other
     say("Checkmate"); sound("horn"); k.rest(); await wait(0.5);
     if (full) {
       say("Nowhere left to run");
       for (const d of [0.9, -0.9, 0]) { await faceTo(k, home + d, 0.35); await wait(0.22); } // nowhere left to run
-      const foe = at[by];
-      if (foe && foe !== k && Math.hypot(foe.root.position.x - p.x, foe.root.position.z - p.z) < 2.4) { // one last swing, and somebody is ready for it
+      if (foe) { // one last swing, and somebody is ready for it
         say("The king's last stand"); await face(k, foe.root.position.x, foe.root.position.z, 0.3); foe.acting = true; await face(foe, p.x, p.z, 0.2);
         k.play("Melee_2H_Attack_Chop", { rate: 1.2 }); await wait(0.65); sound("clang"); burst(p.x + Math.sin(k.root.rotation.y) * 0.5, 0.8, p.z + Math.cos(k.root.rotation.y) * 0.5, 20, [0xffffff, 0xffe08a], 2); foe.play("Melee_Block", { fade: 0.05 }); shake = 0.05; await wait(0.7); foe.rest();
       }
@@ -575,7 +575,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     }
     let cam = shake > 0 || zoom > 0;
     if (focus?.on) { // keep both fighters in the picture, stepping back as they part; a loser who flies off is watched until gone
-      const [a, v] = focus.on, p = a.root.position, q = v.root.position, d = v.root.visible ? Math.hypot(q.x - p.x, q.z - p.z) : 0, w = d ? Math.min(d, 3.6) / d * (focus.wide ? 0.6 : 0.5) : 0, k = 1 - Math.pow(focus.wide ? 0.0001 : 0.004, real);
+      const [a, v] = focus.on, p = a.root.position, q = v.root.position, d = v.root.visible ? Math.hypot(q.x - p.x, q.z - p.z) : 0, w = d ? Math.min(d, 3.6) / d * (focus.wide === 0.55 ? 0.6 : 0.5) : 0, k = 1 - Math.pow(focus.wide ? 0.0001 : 0.004, real);
       focus.x += (p.x + (q.x - p.x) * w - focus.x) * k; focus.z += (p.z + (q.z - p.z) * w - focus.z) * k;
       focus.r = (focus.r ?? 0) + (Math.max(0, Math.min(d, 3.6) - 1.2) * 0.95 + (focus.wide ?? 0) - (focus.r ?? 0)) * k; focus.up = (focus.up ?? 0) + ((v.root.visible ? Math.max(0, Math.min(2, q.y)) * 0.4 : 0) - (focus.up ?? 0)) * k;
     }

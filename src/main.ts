@@ -264,7 +264,9 @@ function render(): void {
   if (in3d) { const mk = { sel, targets: moves.map((m) => m.to), last, check: chk, hint }; if (mode === "battle") bt!.show(pos, mk, animMove, battleScene()); else b3!.show(pos, mk, animMove); layout3D(); }
   const show = staging();
   $("stage").classList.toggle("showing", show);
-  $("note").hidden = mode !== "battle"; $("note").textContent = bt?.caption || btNote;
+  const flat = btState === "failed"; // the reason goes beside the board, not on top of the pieces
+  $("note").hidden = mode !== "battle" || flat; $("note").textContent = bt?.caption || (flat ? "" : btNote);
+  $("no-armies").hidden = mode !== "battle" || !flat; $("no-armies").textContent = flat ? btNote : "";
   $("fights-wrap").hidden = $("album").hidden = mode !== "battle" || btState === "failed";
   if (mode === "battle") drawAlbum();
   animMove = null;
