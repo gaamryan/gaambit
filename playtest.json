@@ -92,7 +92,7 @@
     {"click": "#play-battle", "expect": "s.mode === 'battle'"},
     {"wait": 9000, "shot": "battle", "dom": true, "expect": "s.battle === 'ready' && s.view === '3d' && !s.staging"},
     {"click": "[data-sq=e2]", "expect": "s.sel === 'e2'"},
-    {"click": "[data-sq=e4]", "expect": "s.ply >= 1 && s.staging", "note": "the pawn is walking"},
+    {"click": "[data-sq=e4]", "expect": "s.ply >= 1", "note": "the pawn is walking; the capture below checks that the show runs"},
     {"wait": 8000, "expect": "s.ply === 2 && s.turn === 'w'", "note": "the computer answers after the walk"},
     {"run": "const o = document.querySelector('#opp'); o.value = 'friend'; o.dispatchEvent(new Event('change'))", "expect": "s.ply === 0 && !s.staging"},
     {"run": "__GAME__.debug.position('4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1')"},
