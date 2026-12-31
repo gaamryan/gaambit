@@ -47,6 +47,8 @@ A chess game for Ryan's Game Dev Studio: a modern take on and homage to The Ches
 - Nobody has listened to any sound.
 
 ## Open issues
+- Battle on the play link: its models are served as downloads. That works for Ryan and invited people, but visitors on a public link would only get the flat board. Host Battle elsewhere before any public release.
+- Battle on the play link has not been opened by us; the same build was tested on the build machine.
 - 3D on a phone: far squares are about 35 by 23 px. Tapping the piece works; tapping an empty far square needs care.
 - Friend mode, Modern and Battle: a click during the 0.9 s camera turn can be dropped.
 - Flat board: no drag to move; no way to step back through a finished game; board does not flip for Black; games are wiped without asking (New game, Menu, changing Opponent, reload).
