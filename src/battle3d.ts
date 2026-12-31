@@ -35,7 +35,7 @@ const smooth = (t: number) => t * t * (3 - 2 * t);
 
 export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleSound, vol?: number) => void, progress: (done: number, all: number) => void): Promise<BattleStage> {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-  const cast = await Cast.load(new URL("battle/", document.baseURI).href, progress).catch((e) => { renderer.dispose(); throw e; });
+  const cast = await Cast.load(new URL("battle/", document.baseURI).href, progress).catch((e) => { renderer.dispose(); throw Object.assign(new Error("A battle model did not download", { cause: e }), { name: "NotDownloaded" }); });
   const small = matchMedia("(pointer: coarse)").matches, calm = matchMedia("(prefers-reduced-motion: reduce)");
   const rng = new Rng(11);
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -112,7 +112,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
       if (!a) continue;
       const them = a.color ^ 1, mood = over ? "" : s === chk ? "panic" : a.type !== KING && attacked(current, s, them) && !attacked(current, s, a.color) ? "nervous" : "";
       a.root.position.set(X(s), 0, Z(s)); a.root.rotation.set(0, stance(a.color, a.type), 0); a.body.position.set(0, 0, 0); a.body.rotation.set(0, 0, 0); a.body.scale.set(1, 1, 1); a.root.visible = true; a.gallop = 0;
-      if (a.mood !== mood || a.acting) { a.mood = mood; a.acting = false; if (!seated) a.rest(); }
+      if (a.mood !== mood || a.acting) { a.mood = mood; a.acting = false; if (!seated) { a.rest(); if (calm.matches) a.mixer.update(0.5); } }
       medals(a, story[s]?.wins ?? 0);
     }
   }
@@ -246,13 +246,14 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     if (b.do === "leap") { await jump(me, q.x + r.dx * s * r.gap, q.z + r.dz * s * r.gap, 1.5, 0.6); }
     else {
       const back = 0.45, bx = p.x - r.dx * s * back, bz = p.z - r.dz * s * back, pass = async (x: Actor, sx: number, target: THREE.Vector3) => {
-        const f = x.root.position.clone(), to = target.clone().add(new THREE.Vector3(r.dx * sx * r.gap, 0, r.dz * sx * r.gap));
+        const f = x.root.position.clone(), to = target.clone().add(new THREE.Vector3(r.dx * sx * over, 0, r.dz * sx * over));
         x.gallop = x.horse ? 1.3 : 0; if (!x.horse) x.play("Running_A", { loop: true, rate: 1.5 });
         await tween(0.62, (k) => { const e = Math.sin(Math.PI * k) * side * sx; x.root.position.set(f.x + (to.x - f.x) * k + r.dz * e, 0, f.z + (to.z - f.z) * k - r.dx * e); });
         x.gallop = 0;
       };
-      await go(me, bx, bz, 2.4); await face(me, q.x, q.z, 0.12); sound("horn", 0.8); await wait(0.15);
-      const there = q.clone(), here = p.clone().add(new THREE.Vector3(r.dx * s * back, 0, r.dz * s * back));
+      if (b.both) { foe.gallop = foe.horse ? 1 : 0; void go(foe, q.x + r.dx * s * back, q.z + r.dz * s * back, 2.4); }
+      const p0 = p.clone(), q0 = q.clone(); await go(me, bx, bz, 2.4); await face(me, q.x, q.z, 0.12); if (b.both) await face(foe, p.x, p.z, 0.12); sound("horn", 0.8); await wait(0.15);
+      const there = b.both ? q0 : q.clone(), here = p0, over = b.both ? 0.25 : r.gap; // a joust: they swap ends
       const passes = [pass(me, s, there)]; if (b.both) passes.push(pass(foe, -s, here));
       if (me.horse) me.play("Melee_1H_Attack_Slice_Horizontal", { rate: 1.6 });
       for (let i = 0; i < 4; i++) { sound("hoof"); await wait(0.075); }
@@ -268,14 +269,14 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
   /** How the loser leaves. Each one ends with them off the board. */
   async function ending(r: Ring, how: Ending): Promise<void> {
     const v = r.v, p = v.root.position, b = v.body, x = p.x, z = p.z, dx = r.dx, dz = r.dz;
-    v.root.getObjectByName("base")!.visible = false;
+    v.root.getObjectByName("base")!.visible = false; if (focus) focus.wide = 0.55;
     const gone = () => { v.root.visible = false; };
     const bolts = (horse: THREE.Object3D | null) => { // a horse with no rider runs for it
       if (!horse) return;
       const h = prop(new THREE.Group()); h.position.set(x, 0, z); h.rotation.y = v.root.rotation.y + Math.PI * 0.8; h.add(horse); horse.position.set(0, 0, 0);
       const a = h.rotation.y; void tween(1.5, (k) => { h.position.set(x + Math.sin(a) * k * 9, Math.abs(Math.sin(k * 26)) * 0.18 - (k > 0.5 ? (k - 0.5) * 3 : 0), z + Math.cos(a) * k * 9); h.rotation.x = Math.sin(k * 26) * 0.16; }).then(() => scene.remove(h));
     };
-    const fly = async (hx: number, hz: number, dur = 0.95) => { sound("slide"); v.play("Death_A", { fade: 0.05, rate: 0.7 }); await tween(dur, (k) => { p.set(x + hx * 7 * k, 5 * k - 3.4 * k * k, z + hz * 7 * k); b.rotation.x = -k * 13; b.scale.setScalar(1 - k * 0.5); }); gone(); };
+    const fly = async (hx: number, hz: number, dur = 1.35) => { sound("slide"); v.play("Death_A", { fade: 0.05, rate: 0.7 }); await tween(dur, (k) => { const e = 1 - (1 - k) ** 1.7; p.set(x + hx * 3.4 * e, 5.2 * k - 3.6 * k * k, z + hz * 3.4 * e); b.rotation.x = -k * 13; b.scale.setScalar(1 - k * k * 0.85); }); gone(); };
     switch (how) {
       case "fall": {
         bolts(v.dismount());
@@ -283,7 +284,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
         const t = v.play(bones ? "Skeletons_Death" : "Death_A", { rate: bones ? 1.6 : 1 });
         await wait(Math.min(t, 1.1)); sound("thud", 0.6); dust(x, z); await wait(0.35); await tween(0.4, (k) => { p.y = -0.7 * k; }); gone(); break;
       }
-      case "launch": sound("boom", 0.6); shake = 0.12; dust(x, z, 8); await fly(dx, dz); burst(x + dx * 7, 1.2, z + dz * 7, 14, [0xffffff, 0xffd23f], 1, 0); sound("chime", 0.6); await wait(0.15); break;
+      case "launch": sound("boom", 0.6); shake = 0.12; dust(x, z, 8); await fly(dx, dz); burst(x + dx * 3.4, 1.8, z + dz * 3.4, 24, [0xffffff, 0xffd23f], 1, 0); sound("chime", 0.6); await wait(0.15); break;
       case "throwoff": {
         const horse = v.dismount(); sound("bonk"); bolts(horse); v.play("Death_A", { fade: 0.05, rate: 0.9 });
         await tween(0.75, (k) => { p.set(x + dx * 1.1 * k, 0.4 * (1 - k) + Math.sin(Math.PI * k) * 1.5, z + dz * 1.1 * k); b.rotation.x = -k * Math.PI * 2; });
@@ -328,7 +329,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
       case "spin": sound("slide"); shake = 0.08; await tween(0.9, (k) => { b.rotation.y = k * k * 34; p.set(x + dx * 5.5 * k * k, Math.sin(Math.PI * k) * 0.5 + (k > 0.8 ? -(k - 0.8) * 6 : 0), z + dz * 5.5 * k * k); }); gone(); break;
     }
   }
-  let focus: { x: number; z: number; side: number; on?: [Actor, Actor] } | null = null, zoom = 0;
+  let focus: { x: number; z: number; side: number; on?: [Actor, Actor]; wide?: number; r?: number; up?: number } | null = null, zoom = 0;
   const WORD = ["", "pawn", "knight", "bishop", "rook", "queen", "king"];
   /** The whole capture: walk up, fight, and the loser is gone. The winner is left where it fought. */
   async function fight(a: Actor, v: Actor, names: [string, string], grudge: boolean): Promise<void> {
@@ -336,14 +337,14 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     const f = FIGHTS[a.type]?.[v.type] ?? FIGHTS[PAWN]![PAWN]!, tx = v.root.position.x, tz = v.root.position.z;
     let dx = tx - a.root.position.x, dz = tz - a.root.position.z; const far = Math.hypot(dx, dz) || 1; dx /= far; dz /= far;
     const gap = a.rig === "l" || v.rig === "l" ? 1.12 : a.horse || v.horse ? 1.08 : 1;
-    say(`${names[0]} takes ${names[1]}${api.speed === "full" ? `: ${f.title}` : ""}`);
+    say(`${names[0]} takes ${names[1]}`);
     for (const o of at) if (o && o !== a && o !== v && Math.hypot(o.root.position.x - tx, o.root.position.z - tz) < 2.3) { o.acting = true; void face(o, tx, tz, 0.3); }
     if (a.horse && far > 1.2) await jump(a, tx - dx * gap, tz - dz * gap, 1.3, 0.62); else if (Math.abs(far - gap) > 0.08) { if (far > gap) await go(a, tx - dx * gap, tz - dz * gap); }
     if (api.speed === "full") focus = { x: tx - dx * gap / 2, z: tz - dz * gap / 2, side: Math.atan2(dx, dz) + Math.PI / 2, on: [a, v] };
     await Promise.all([face(a, tx, tz), face(v, a.root.position.x, a.root.position.z)]);
     const r: Ring = { a, v, dx, dz, gap };
     if (api.speed === "full") {
-      await wait(0.25);
+      await wait(0.25); if (!grudge) say(f.title);
       if (grudge) { say(`Grudge match! ${names[0]} against ${names[1]}`); sound("horn"); v.play(v.color === BLACK && v.rig === "m" ? "Skeletons_Taunt" : v.rig === "l" ? "Flexing" : "Cheering"); await wait(1.05); }
       const last = f.beats.length - 2;
       for (const [i, b] of f.beats.entries()) { if (i === last && b.do === "swing") slow = 0.8; await beat(r, b); slow = 1; }
@@ -373,9 +374,10 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     focus = { x: p.x, z: p.z, side: home + 0.35 };
     say("Checkmate"); sound("horn"); k.rest(); await wait(0.5);
     if (full) {
+      say("Nowhere left to run");
       for (const d of [0.9, -0.9, 0]) { await faceTo(k, home + d, 0.35); await wait(0.22); } // nowhere left to run
       const foe = at[by];
-      if (foe && foe !== k) { // one last swing, and somebody is ready for it
+      if (foe && foe !== k && Math.hypot(foe.root.position.x - p.x, foe.root.position.z - p.z) < 2.4) { // one last swing, and somebody is ready for it
         say("The king's last stand"); await face(k, foe.root.position.x, foe.root.position.z, 0.3); foe.acting = true; await face(foe, p.x, p.z, 0.2);
         k.play("Melee_2H_Attack_Chop", { rate: 1.2 }); await wait(0.65); sound("clang"); burst(p.x + Math.sin(k.root.rotation.y) * 0.5, 0.8, p.z + Math.cos(k.root.rotation.y) * 0.5, 20, [0xffffff, 0xffe08a], 2); foe.play("Melee_Block", { fade: 0.05 }); shake = 0.05; await wait(0.7); foe.rest();
       }
@@ -428,7 +430,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
   const eye = new THREE.Vector3(), look = new THREE.Vector3(), fEye = new THREE.Vector3(), fLook = new THREE.Vector3();
   const home = (a: number, d: number) => { const f = camera.aspect < 1 ? 0.45 : 0.8; eye.set(Math.sin(a) * d * f, d * (camera.aspect < 1 ? 1.25 : 1.2), Math.cos(a) * d * f); look.set(0, 0.2, 0); };
   function aim(): void {
-    home(angle + orbit, dist * (orbit ? 1.06 : 1));
+    home(angle + orbit, dist * (1 + 0.42 * Math.abs(Math.sin(2 * orbit)))); // corner on, the board is wider
     seat.position.copy(eye); seat.lookAt(look); seat.updateMatrixWorld();
     if (zoom > 0) { const k = smooth(zoom); eye.lerp(fEye, k); look.lerp(fLook, k); }
     if (shake > 0.001) eye.add(new THREE.Vector3(rng.range(-shake, shake), rng.range(-shake, shake), 0));
@@ -493,9 +495,9 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
       }
       for (let s = 0; s < 64; s++) {
         const m = marks[s]!, isLast = !!mk.last && (s === mk.last.from || s === mk.last.to), isHint = !!mk.hint && (s === mk.hint.from || s === mk.hint.to), t = mk.targets.includes(s);
-        m.visible = s === mk.sel || (s === mk.check && !staging) || isLast || isHint;
+        m.visible = !offstage && (s === mk.sel || (s === mk.check && !staging) || isLast || isHint);
         m.material = s === mk.sel ? M.sel : s === mk.check ? M.check : isHint ? M.hint : M.last;
-        dots[s]!.visible = t && !pos.b[s]; rings[s]!.visible = t && !!pos.b[s];
+        dots[s]!.visible = t && !offstage && !pos.b[s]; rings[s]!.visible = t && !offstage && !!pos.b[s];
       }
       dirty = true;
     },
@@ -560,7 +562,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     for (let i = 0; i < all.length; i++) {
       const a = all[i];
       if (!a || !a.root.visible) continue;
-      if (calm.matches) { if (tick % 8 === 0) a.mixer.update(0); continue; }
+      if (calm.matches && !staging && !seated) continue; // asked for less motion: nobody fidgets, but a fight they asked to see is still acted
       if (a.acting) a.mixer.update(dt); else if ((i + tick) % 2 === 0) a.mixer.update(dt * 2); // bystanders move at half the rate
       if (a.gallop) { const t = now / 1000 * 13; a.body.position.y = Math.abs(Math.sin(t)) * 0.13 * a.gallop; a.body.rotation.x = Math.sin(t) * 0.13; } else if (a.horse && a.acting && a.body.position.y && !tweens.length) { a.body.position.y = 0; a.body.rotation.x = 0; }
       if (a.mood === "nervous" && !a.acting) a.body.position.x = Math.sin(now / 28 + i) * 0.012;
@@ -572,17 +574,19 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
       bitGeo.attributes.position!.needsUpdate = true; bitGeo.attributes.color!.needsUpdate = true;
     }
     let cam = shake > 0 || zoom > 0;
-    if (focus?.on) { // follow the fighters, but not a loser who is flying out of the picture
-      const [a, v] = focus.on, p = a.root.position, q = v.root.position, w = v.root.visible && Math.hypot(q.x - p.x, q.z - p.z) < 2.4 ? 0.5 : 0, k = 1 - Math.pow(0.004, real);
+    if (focus?.on) { // keep both fighters in the picture, stepping back as they part; a loser who flies off is watched until gone
+      const [a, v] = focus.on, p = a.root.position, q = v.root.position, d = v.root.visible ? Math.hypot(q.x - p.x, q.z - p.z) : 0, w = d ? Math.min(d, 3.6) / d * (focus.wide ? 0.6 : 0.5) : 0, k = 1 - Math.pow(focus.wide ? 0.0001 : 0.004, real);
       focus.x += (p.x + (q.x - p.x) * w - focus.x) * k; focus.z += (p.z + (q.z - p.z) * w - focus.z) * k;
+      focus.r = (focus.r ?? 0) + (Math.max(0, Math.min(d, 3.6) - 1.2) * 0.95 + (focus.wide ?? 0) - (focus.r ?? 0)) * k; focus.up = (focus.up ?? 0) + ((v.root.visible ? Math.max(0, Math.min(2, q.y)) * 0.4 : 0) - (focus.up ?? 0)) * k;
     }
     if (focus) { // beside the fight, on whichever side is nearer the player's own seat
-      const s = Math.cos(focus.side - angle) >= 0 ? focus.side : focus.side + Math.PI;
-      fLook.set(focus.x, 0.5, focus.z); fEye.set(focus.x + Math.sin(s) * 3.6, 2.3, focus.z + Math.cos(s) * 3.6);
+      const s = Math.cos(focus.side - angle) >= 0 ? focus.side : focus.side + Math.PI, r = 3.6 + (focus.r ?? 0);
+      fLook.set(focus.x, 0.5 + (focus.up ?? 0), focus.z); fEye.set(focus.x + Math.sin(s) * r, r * 0.64, focus.z + Math.cos(s) * r);
     }
-    const z0 = zoom; zoom = Math.max(0, Math.min(1, zoom + (focus ? 1 : -1) * real / 0.55)); if (z0 !== zoom) cam = true;
+    const z0 = zoom; zoom = Math.max(0, Math.min(1, zoom + (focus && !calm.matches ? 1 : -1) * real / 0.55)); if (z0 !== zoom) cam = true;
     if (zoom > 0) clearView(); else if (z0 > 0) clearView();
     if (angle !== angleTo) { const step = real * Math.PI / 0.9; angle = Math.abs(angleTo - angle) <= step ? angleTo : angle + Math.sign(angleTo - angle) * step; cam = true; }
+    if (calm.matches) { shake = 0; orbit = 0; }
     if (orbit) { orbit += real * 0.5; if (orbit >= Math.PI * 2) orbit = 0; cam = true; }
     if (cam) { aim(); shake = shake > 0.003 ? shake * Math.pow(0.0008, real) : 0; if (zoom === 0 && !shake) api.onCamera(); }
     if (draw) { if (tick % (quality + 1) === 0 || byHand) renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); }

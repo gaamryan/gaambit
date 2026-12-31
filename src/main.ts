@@ -79,7 +79,7 @@ try { for (const k of JSON.parse(localStorage.getItem("gaambit-fights") ?? "[]")
 const staging = () => mode === "battle" && !!bt?.busy;
 const afterShow = (fn: () => void) => { if (staging()) bt!.whenIdle(fn); else fn(); };
 async function openBattle(): Promise<void> {
-  if (btState) return;
+  if (btState && btState !== "failed") return; // a failed download gets another go the next time Battle opens
   btState = "loading"; btNote = "The armies are getting dressed…"; render();
   try {
     const fx = battleSounds(() => { if (!soundOn) return null; ac ??= new AudioContext(); if (ac.state === "suspended") void ac.resume(); return ac; });
@@ -87,7 +87,7 @@ async function openBattle(): Promise<void> {
     made.speed = fightSpeed; made.onCamera = layout3D; made.onCaption = () => { if (mode === "battle") $("note").textContent = made.caption; };
     bt = made; btState = "ready"; btNote = "";
     new ResizeObserver(() => { if (mode === "battle") bt?.resize(); }).observe($("stage"));
-  } catch (e) { console.warn("Battle could not open", e); btState = "failed"; btNote = "The 3D armies can't be shown here, so this is the flat board."; }
+  } catch (e) { console.warn("Battle could not open", e); btState = "failed"; btNote = (e as Error).name === "NotDownloaded" ? "The armies didn't arrive, so this is the flat board. Go to the menu and open Battle to try again." : "The 3D armies can't be shown here, so this is the flat board."; }
   render(); if (mode === "battle") bt?.resize();
 }
 function drawAlbum(): void {
@@ -478,6 +478,7 @@ $("fights").addEventListener("change", (e) => { fightSpeed = (e.target as HTMLSe
 $("album-grid").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("button");
   if (!b || !bt || thinking) return;
+  promoChoices = null; sel = -1;
   if (staging()) bt.skip();
   const speed = bt.speed; bt.speed = "full"; // the album always shows the whole fight
   bt.replay(Number(b.dataset.a), Number(b.dataset.v) | 8); render();

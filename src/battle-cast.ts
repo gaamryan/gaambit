@@ -13,6 +13,7 @@ const near = (h: number, a: number, b: number) => h >= a && h <= b;
 const toBlue = (h: number, s: number, l: number): [number, number, number] => (s > 0.25 && (near(h, 0.68, 0.98) || h < 0.02) ? [0.6, s, l] : [h, s, l]);
 const toCream = (h: number, s: number, l: number): [number, number, number] => (s > 0.2 && near(h, 0.22, 0.5) ? [0.12, 0.45, Math.min(0.95, l * 0.9 + 0.5)] : [h, s, l]);
 const toCrimson = (h: number, s: number, l: number): [number, number, number] => (s > 0.12 && near(h, 0.62, 0.95) ? [0.98, Math.min(0.75, s * 1.7), l * 0.9] : [h, s, l]);
+const toRaven = (h: number, s: number, l: number): [number, number, number] => (near(h, 0.5, 0.61) && l > 0.5 ? [0.95, 0.4, l * 0.26] : toCrimson(h, s, l)); // dark hair, so the bone face shows from the side
 export const CAST: Record<number, Look>[] = [
   {
     [PAWN]: { file: K + "ranger", rig: "m", size: 0.5, hide: ["Quiver"], right: W + "spear-a", left: W + "shield-b", idle: "Idle_A" },
@@ -27,7 +28,7 @@ export const CAST: Record<number, Look>[] = [
     [KNIGHT]: { file: S + "skeleton-rogue", rig: "m", size: 0.44, right: W + "skeleton-axe", horse: H + "horse-g", tint: toCrimson, idle: "Sit_Chair_Idle" },
     [BISHOP]: { file: S + "skeleton-mage", rig: "m", size: 0.56, hide: ["Hat"], right: W + "skeleton-staff", hat: "mitre", tint: toCrimson, idle: "Idle_A" },
     [ROOK]: { file: S + "skeleton-golem", rig: "l", size: 0.38, tower: true, tint: toCrimson, idle: "Idle_A" },
-    [QUEEN]: { file: S + "necromancer", rig: "m", size: 0.6, hide: ["Crown"], right: W + "skeleton-scythe", hat: "crown", tint: toCrimson, idle: "Idle_A" },
+    [QUEEN]: { file: S + "necromancer", rig: "m", size: 0.6, hide: ["Crown"], right: W + "skeleton-scythe", hat: "crown", tint: toRaven, idle: "Idle_A" },
     [KING]: { file: S + "skeleton-warrior", rig: "m", size: 0.65, hide: ["Helmet"], right: W + "skeleton-golem-axe", hat: "crown", tint: toCrimson, idle: "Idle_A" },
   },
 ];
@@ -46,7 +47,8 @@ export class Cast {
     const want = new Set<string>(CLIP_FILES.map((f) => `clips/${f}`));
     for (const side of CAST) for (const l of Object.values(side)) for (const f of [l.file, l.right, l.left, l.horse, l.tower ? H + "building-tower-base" : "", l.horse ? H + "horse-saddle" : ""]) if (f) want.add(f);
     let done = 0;
-    await Promise.all([...want].map(async (f) => { files.set(f, await loader.loadAsync(`${base}${f}.glb`)); progress(++done, want.size); }));
+    await Promise.all([...want].map(async (f) => { for (let tries = 1; ; tries++) try { files.set(f, await loader.loadAsync(`${base}${f}.glb`)); break; } catch (e) { if (tries === 3) throw e; await new Promise((r) => setTimeout(r, 400 * tries)); } // one lost download should not cost the whole army
+       progress(++done, want.size); }));
     for (const f of CLIP_FILES) for (const c of files.get(`clips/${f}`)!.animations) cast.clips.set((f.includes("large") ? "l:" : "m:") + c.name, c);
     for (const color of [0, 1]) for (const type of [PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING]) cast.protos.set(type | (color << 3), { obj: dress(CAST[color]![type]!, color, files), look: CAST[color]![type]! });
     return cast;
