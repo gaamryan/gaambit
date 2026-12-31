@@ -469,7 +469,9 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     if (what === "rear") { const b = a.body; void tween(0.9, (k) => { const e = Math.sin(Math.PI * k); b.rotation.x = -e * 0.5; b.position.y = e * 0.12; }); } else fidgeting = { a, t: a.play(what, { fade: 0.25 }) };
   }
 
-  const ray = new THREE.Raycaster();
+  const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  /** The spot on the ground under this point of the picture. */
+  const under = (x: number, y: number) => { ray.setFromCamera(new THREE.Vector2(x / canvas.clientWidth * 2 - 1, 1 - y / canvas.clientHeight * 2), camera); return ray.ray.intersectPlane(floor, new THREE.Vector3()); };
   let quality = 0, slowness = 0.016, since = 0, lastRaf = performance.now();
   renderer.shadowMap.autoUpdate = false;
   let raf = 0, lastT = performance.now(), dead = false, byHand = false, tick = 0, dirty = true;
@@ -532,6 +534,16 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
       const hit = ray.intersectObjects(at.flatMap((a) => (a ? [a.root.getObjectByName("proxy")!] : [])), false)[0];
       return hit ? at.indexOf(hit.object.userData.actor as Actor) : -1;
     },
+    ground(x, y) {
+      const p = under(x, y);
+      return !p || Math.abs(p.x) >= 4 || Math.abs(p.z) >= 4 ? -1 : Math.floor(p.z + 4) * 8 + Math.floor(p.x + 4);
+    },
+    carry(sq, x, y) {
+      dirty = true;
+      if (sq < 0) { for (let s = 0; s < 64; s++) if (at[s] && at[s]!.root.position.y) { at[s]!.root.position.y = 0; if (!x) at[s]!.root.position.set(X(s), 0, Z(s)); } return; } // x: it was put down on a good square, so it walks on from there
+      const p = under(x, y), lim = (v: number) => Math.max(-4.4, Math.min(4.4, v));
+      if (p) at[sq]?.root.position.set(lim(p.x), 0.25, lim(p.z));
+    },
     resize() {
       const w = canvas.clientWidth, h = canvas.clientHeight;
       if (!w || !h) return;
@@ -547,7 +559,7 @@ export async function createBattle(canvas: HTMLCanvasElement, sound: (s: BattleS
     raf = requestAnimationFrame(frame);
     if (byHand) return;
     const gap = (now - lastRaf) / 1000; lastRaf = now;
-    if (gap < 1 && canvas.clientWidth) { slowness += (gap - slowness) * 0.08; if (slowness > 0.045 && quality < 3 && ++since > 25) { quality++; since = 0; slowness = 0.02; api.resize(); } } // a struggling machine gets a plainer picture instead of a jerky one
+    if (gap < 1 && canvas.clientWidth) { slowness += (gap - slowness) * 0.08; if (slowness > 0.045 && quality < 3 && (since += slowness > 0.15 ? 9 : 1) > 25) { quality++; since = 0; slowness = 0.02; api.resize(); } } // a struggling machine gets a plainer picture instead of a jerky one
     const real = Math.min(0.25, (now - lastT) / 1000);
     if (canvas.clientWidth === 0) { lastT = now; return; } // hidden: another mode is showing
     if (!staging && !tweens.length && !dirty && angle === angleTo && !orbit && zoom === 0 && real < (calm.matches ? 0.25 : [0.03, 0.04, 0.07, 0.25][quality]!)) return; // at rest, 30 pictures a second is plenty

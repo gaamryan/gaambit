@@ -17,6 +17,10 @@ export interface Board3D {
   project(sq: number, piece: number): Box;
   /** The square of the piece drawn under this point of the canvas (CSS pixels), or -1. */
   pick(x: number, y: number): number;
+  /** The square of the board under this point, whatever stands in front of it, or -1. */
+  ground(x: number, y: number): number;
+  /** Hold this square's piece over a point while it is dragged; -1 puts everything back (Battle: with x = 1, a piece dropped on a good square walks on from there). */
+  carry(sq: number, x: number, y: number): void;
   /** Slow circle round a square: the end of the game. */
   celebrate(sq: number): void;
   resize(): void;
@@ -233,7 +237,8 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
     place(a, d * (1 + orbitMix * 0.06), new THREE.Vector3().lerp(orbitAt, orbitMix * 0.07)); // the lap leans toward the king
   }
 
-  const ray = new THREE.Raycaster();
+  const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  let held = -1;
   let dirty = true, raf = 0, lastT = performance.now(), dead = false;
   const api: Board3D = {
     onCamera: () => {},
@@ -255,8 +260,8 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
           const o = at[from];
           if (!o) return;
           at[from] = null; at[to] = o;
-          const far = Math.hypot(X(to) - X(from), Z(to) - Z(from));
-          slides.push({ o, fx: X(from), fz: Z(from), tx: X(to), tz: Z(to), t: 0, dur: 0.22 + far * 0.035, hop });
+          const far = Math.hypot(X(to) - o.position.x, Z(to) - o.position.z); // from where it is: a dragged piece is nearly there
+          slides.push({ o, fx: o.position.x, fz: o.position.z, tx: X(to), tz: Z(to), t: 0, dur: 0.22 + far * 0.035, hop: far < 0.75 ? hop * far : hop });
         };
         go(move.from, move.to, typeOf(move.piece) === KNIGHT ? 0.9 : 0.18);
         if (move.flag === 2) go(move.to + 1, move.to - 1, 0.7);
@@ -300,6 +305,19 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
       while (o && !at.includes(o as THREE.Group)) o = o.parent;
       return o ? at.indexOf(o as THREE.Group) : -1;
     },
+    ground(x, y) {
+      ray.setFromCamera(new THREE.Vector2(x / canvas.clientWidth * 2 - 1, 1 - y / canvas.clientHeight * 2), camera);
+      const p = ray.ray.intersectPlane(floor, new THREE.Vector3());
+      if (!p || Math.abs(p.x) >= 4 || Math.abs(p.z) >= 4) return -1;
+      return Math.floor(p.z + 4) * 8 + Math.floor(p.x + 4);
+    },
+    carry(sq, x, y) {
+      held = sq; dirty = true;
+      if (sq < 0) { if (!slides.length) for (let s = 0; s < 64; s++) at[s]?.position.setX(X(s)).setZ(Z(s)); return; }
+      ray.setFromCamera(new THREE.Vector2(x / canvas.clientWidth * 2 - 1, 1 - y / canvas.clientHeight * 2), camera);
+      const p = ray.ray.intersectPlane(floor, new THREE.Vector3());
+      if (p) at[sq]?.position.setX(Math.max(-4.4, Math.min(4.4, p.x))).setZ(Math.max(-4.4, Math.min(4.4, p.z)));
+    },
     celebrate(sq) { if (calm) return; orbitAt.set(X(sq), 0, Z(sq)); orbit = 0; celebrating = true; dirty = true; }, // one slow lap, then back where it started
     resize() {
       const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -336,7 +354,7 @@ export function createBoard3D(canvas: HTMLCanvasElement): Board3D {
     for (let s = 0; s < 64; s++) { // the chosen piece lifts off the board
       const o = at[s];
       if (!o || slides.some((x) => x.o === o)) continue;
-      const want = s === sel ? 0.28 : 0, d = want - o.position.y;
+      const want = s === held ? 0.35 : s === sel ? 0.14 : 0, d = want - o.position.y;
       if (Math.abs(d) > 0.002) { o.position.y += d * Math.min(1, dt * 14); moving = true; } else o.position.y = want;
     }
     if (sparkLife > 0) {

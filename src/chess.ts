@@ -237,15 +237,46 @@ export function san(p: Pos, m: Move): string {
 export function parseMove(p: Pos, text: string): Move | null {
   const t = text.trim().replace(/[-\s]/g, "");
   const moves = legal(p);
-  const lower = t.toLowerCase();
-  const co = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(lower);
+  const co = /^([KQRBN]?)([a-h][1-8])x?([a-h][1-8])=?([QRBN]?)[+#]?$/i.exec(t); // e2e4, e2-e4, Ng1-f3, e7xd8=Q
   if (co) {
-    const promo = co[3] ? LETTERS.indexOf(co[3]) : 0;
-    return moves.find((m) => m.from === sqOf(co[1]!) && m.to === sqOf(co[2]!) && (m.promo === promo || (!promo && m.promo === QUEEN))) ?? null;
+    const piece = co[1] ? LETTERS.indexOf(co[1].toLowerCase()) : 0, promo = co[4] ? LETTERS.indexOf(co[4].toLowerCase()) : 0;
+    return moves.find((m) => m.from === sqOf(co[2]!.toLowerCase()) && m.to === sqOf(co[3]!.toLowerCase()) && (!piece || typeOf(m.piece) === piece) && (m.promo === promo || (!promo && m.promo === QUEEN))) ?? null;
   }
   const strip = (x: string) => x.replace(/[+#x=]/g, "");
   const want = strip(text.trim().replace(/0/g, "O"));
-  return moves.find((m) => strip(san(p, m)) === want) ?? moves.find((m) => strip(san(p, m)).toLowerCase() === want.toLowerCase()) ?? null;
+  return moves.find((m) => strip(san(p, m)) === want) ?? moves.find((m) => strip(san(p, m)).toLowerCase() === want.toLowerCase())
+    ?? moves.find((m) => m.promo === QUEEN && strip(san(p, m)).slice(0, -1) === want) ?? told(moves, want); // "a8" on its own makes a queen
+}
+/** Moves that fit "N1d2" or "axd6": a piece, perhaps the file or row it starts on, and where it goes. */
+const fits = (ms: Move[], type: number, from: string, to: number) => ms.filter((x) => x.to === to && typeOf(x.piece) === type && x.flag !== 2 && x.flag !== 3 && [...from].every((c) => sqName(x.from).includes(c)));
+function told(moves: Move[], text: string): Move | null {
+  const m = /^([KQRBN])([a-h1-8])([a-h][1-8])$/.exec(text), ms = m ? fits(moves, LETTERS.indexOf(m[1]!.toLowerCase()), m[2]!, sqOf(m[3]!)) : [];
+  return ms.length === 1 ? ms[0]! : null;
+}
+
+const WORD = ["", "pawn", "knight", "bishop", "rook", "queen", "king"];
+/** Why a typed move was refused, in words a beginner can use. */
+export function whyNot(p: Pos, text: string): string {
+  const raw = text.trim(), t = raw.replace(/[-\sx=+#]/g, ""), moves = legal(p);
+  const castle = /^[O0]{2,3}$/i.test(t);
+  const m = /^([KQRBN]?)([a-h]?[1-8]?)([a-h][1-8])([QRBN]?)$/.exec(t) ?? /^([kqrn]?)([a-h]?[1-8]?)([a-h][1-8])([qrbn]?)$/.exec(t);
+  if (!m && !castle) return `I can't read "${raw}". Try e2e4 or Nf3.`;
+  if (castle) return "You can't castle that way right now.";
+  const from = m![2]!, to = sqOf(m![3]!);
+  const type = m![1] ? LETTERS.indexOf(m![1].toLowerCase()) : from.length === 2 ? typeOf(p.b[sqOf(from)]!) : PAWN;
+  if (from.length === 2) {
+    const there = p.b[sqOf(from)]!;
+    if (!there) return `There is nothing on ${from}.`;
+    if (colorOf(there) !== p.turn) return `The piece on ${from} isn't yours.`;
+    if (typeOf(there) !== type) return `That is a ${WORD[typeOf(there)]} on ${from}, not a ${WORD[type]}.`;
+  }
+  const can = fits(moves, type, from, to).filter((x) => !x.promo);
+  if (from.length < 2 && can.length > 1) { const ways = can.map((x) => san(p, x).replace(/[+#]/g, "")); return `More than one ${WORD[type]} can go to ${m![3]}. Type ${ways.slice(0, -1).join(", ")} or ${ways.at(-1)}.`; }
+  const own = p.b[to]!;
+  if (own && colorOf(own) === p.turn) return `Your own ${WORD[typeOf(own)]} is on ${m![3]}.`;
+  if (inCheck(p)) return `You're in check, and ${raw} doesn't stop it.`;
+  const blind = fits(pseudo(p), type, from, to).length > 0;
+  return blind ? `${raw} would leave your king in check.` : `${from.length === 2 ? "That" : "No"} ${WORD[type]}${from.length === 1 ? ` on ${/\d/.test(from) ? "row" : "file"} ${from}` : ""} can${from.length === 2 ? "'t" : ""} go to ${m![3]}.`;
 }
 
 // ---- The computer player ----
@@ -256,6 +287,8 @@ export function evaluate(p: Pos): number {
   let score = 0, queens = 0, pieces = 0;
   for (const x of p.b) { const t = typeOf(x); if (t === QUEEN) queens++; else if (t > PAWN && t < KING) pieces++; }
   const endgame = queens === 0 || pieces <= 2;
+  const asleep = [0, 0]; // knights and bishops still at home, for each side
+  if (!endgame) for (const s of [1, 2, 5, 6]) { if (p.b[s] === (KNIGHT | 8) || p.b[s] === (BISHOP | 8)) asleep[1]!++; if (p.b[s + 56] === KNIGHT || p.b[s + 56] === BISHOP) asleep[0]!++; }
   for (let s = 0; s < 64; s++) {
     const x = p.b[s]!;
     if (!x) continue;
@@ -263,13 +296,13 @@ export function evaluate(p: Pos): number {
     const adv = white ? 6 - r : r - 1; // rows a pawn has walked
     const edge = Math.max(Math.abs(2 * f - 7), Math.abs(2 * r - 7)) >> 1; // 0 in the middle, 3 on the rim
     let v = VALUE[t]!;
-    if (t === PAWN) v += adv * 5 + ((f === 3 || f === 4) && adv >= 2 ? 15 : 0) + (adv >= 5 ? 40 : 0);
+    if (t === PAWN) v += (endgame || (f > 1 && f < 6) || adv >= 4 ? adv * 5 : adv ? -4 : 0) + ((f === 3 || f === 4) && adv >= 2 ? 15 : 0) + (adv >= 5 ? 40 : 0);
     else if (t === KNIGHT) v += (3 - edge) * 10 - 15;
     else if (t === BISHOP) v += (3 - edge) * 5;
-    else if (t === ROOK) v += adv === 5 ? 20 : 0;
-    else if (t === QUEEN) v += (3 - edge) * 2;
+    else if (t === ROOK) v += (adv === 5 ? 20 : 0) - (!endgame && f !== 0 && f !== 7 && p.b[white ? 60 : 4] === (white ? KING : KING | 8) ? 15 : 0); // rooks stay put until the king has castled
+    else if (t === QUEEN) v += (3 - edge) * 2 - ((white ? r === 7 : r === 0) ? 0 : 12 * asleep[white ? 0 : 1]!); // the queen waits for the others
     else if (endgame) v += (3 - edge) * 12;
-    else v += (white ? r === 7 : r === 0) ? (f <= 2 || f >= 6 ? 30 : 0) : -25 * (white ? 7 - r : r);
+    else v += (white ? r === 7 : r === 0) ? (f <= 2 || f >= 6 ? 30 : f === 4 ? 12 : 0) : -25 * (white ? 7 - r : r);
     score += white ? v : -v;
   }
   // Bare king: the other side herds it to the edge and brings its own king over, or it never finds the mate.
@@ -285,6 +318,7 @@ export function evaluate(p: Pos): number {
       score += wOnly ? -herd : herd;
     }
   }
+  score += (asleep[1]! - asleep[0]!) * 12;
   return p.turn === WHITE ? score : -score;
 }
 
@@ -324,23 +358,27 @@ function search(p: Pos, depth: number, alpha: number, beta: number, ply: number)
   return alpha;
 }
 
-/** How each level plays. `slip` is the chance of a random move; `near` lets it pick among moves almost as good as the best. */
+/** How each level plays. `slip` is the chance of a careless move, up to `off` worse than the best at a glance; `near` lets it pick among moves almost as good as the best. */
 export const LEVELS = [
-  { name: "Newcomer", depth: 1, slip: 0.35, near: 120, ms: 0 },
-  { name: "Casual", depth: 2, slip: 0.08, near: 60, ms: 0 },
-  { name: "Club", depth: 3, slip: 0, near: 15, ms: 0 },
-  { name: "Expert", depth: 7, slip: 0, near: 0, ms: 1500 },
+  { name: "Newcomer", depth: 1, slip: 0.35, off: Infinity, near: 120, ms: 0 },
+  { name: "Casual", depth: 2, slip: 0.12, off: 200, near: 20, ms: 0 },
+  { name: "Club", depth: 3, slip: 0, off: 0, near: 12, ms: 0 },
+  { name: "Expert", depth: 7, slip: 0, off: 0, near: 0, ms: 1500 },
 ] as const;
 
 /** The computer's move, or null if there is none. Same position, level and rng state give the same move (below Expert, which is timed).
  * `seen` is the repKey of every earlier position, so it can steer away from repeating. */
 export function think(p: Pos, level: number, rng: Rng, seen: readonly string[] = []): Move | null {
-  let L: { depth: number; slip: number; near: number; ms: number } = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, level))]!;
+  let L: { depth: number; slip: number; off: number; near: number; ms: number } = LEVELS[Math.max(0, Math.min(LEVELS.length - 1, level))]!;
   const moves = order(legal(p));
   if (!moves.length) return null;
   // Against a bare king every level stops fooling around, or a won game drags on to a draw.
-  if (!p.b.some((x) => x && colorOf(x) !== p.turn && typeOf(x) !== KING)) L = { depth: Math.max(L.depth, 3), slip: 0, near: 0, ms: L.ms };
-  if (L.slip && rng.next() < L.slip) return rng.pick(moves);
+  if (!p.b.some((x) => x && colorOf(x) !== p.turn && typeOf(x) !== KING)) L = { depth: Math.max(L.depth, 3), slip: 0, off: 0, near: 0, ms: L.ms };
+  if (L.slip && rng.next() < L.slip) {
+    const glance = moves.map((m) => -evaluate(make(p, m))), best = Math.max(...glance); // looks at the board after its move, not at your answer
+    const ok = moves.filter((m, i) => glance[i]! >= best - L.off && (L.off === Infinity || m.cap || typeOf(m.piece) < ROOK)); // a slip looks like a mistake, not like a broken machine shuffling its king
+    if (ok.length) return rng.pick(ok);
+  }
   deadline = L.ms ? Date.now() + L.ms : Infinity;
   nodes = 0;
   let choice: Move[] = [moves[0]!];

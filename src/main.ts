@@ -2,8 +2,9 @@
 // Rules and the computer player live in chess.ts; lessons in lessons.ts. This file is the screen.
 import { FixedLoop, STEP } from "./kit/loop.ts";
 import { Rng } from "./kit/rng.ts";
-import { START, WHITE, BLACK, PAWN, QUEEN, KING, fromFen, toFen, legal, make, san, parseMove, result, repKey, think, inCheck, kingSq, colorOf, typeOf, sqName, sqOf, LEVELS, type Pos, type Move, type Result } from "./chess.ts";
+import { START, WHITE, BLACK, PAWN, QUEEN, KING, fromFen, toFen, legal, make, san, parseMove, whyNot, result, repKey, think, inCheck, kingSq, colorOf, typeOf, sqName, sqOf, LEVELS, type Pos, type Move, type Result } from "./chess.ts";
 import { LESSONS } from "./lessons.ts";
+import { bookMove, openingName } from "./openings.ts";
 import { DUKE, type DukeMoment } from "./duke.ts";
 import type { Board3D } from "./board3d.ts";
 import type { BattleStage, FightSpeed, Scene } from "./battle3d.ts";
@@ -29,7 +30,8 @@ const svg = (p: number) => `<svg viewBox="0 0 45 45" class="${colorOf(p) ? "b" :
 
 // ---- state ----
 let mode: Mode = "menu";
-let seed = Number(new URLSearchParams(location.search).get("seed")) || 1;
+let seed = Number(new URLSearchParams(location.search).get("seed")) || Date.now() >>> 0; // give ?seed=7 to repeat a visit exactly
+let games = 0; // each new game gets its own dice, or the computer would open the same way every time
 let rng = new Rng(seed);
 const fxRng = new Rng(Date.now()); // sparkles and which line Duke says: never changes the game, and different every visit
 const bags = new Map<DukeMoment, number[]>();
@@ -37,6 +39,10 @@ let pos: Pos = fromFen(START);
 let plies: { before: Pos; move: Move; san: string }[] = [];
 let seen: string[] = [];
 let sel = -1, last: Move | null = null, hint: Move | null = null, over: Result = "";
+let human = WHITE; // the side you play against the computer
+let look = -1; // looking back: show the board as it was after this many half-moves. -1 is the game itself
+let resumed = false; // say so until the next move
+let custom = false; // a position set up by a test: never saved
 let level = 1, opp: "cpu" | "friend" = "cpu", thinking = false, thinkTimer = 0;
 let promoChoices: Move[] | null = null;
 let lessonIdx = 0, stars = new Set<number>(), lessonMoves = 0, lessonDone = false, lessonNote = "";
@@ -58,6 +64,8 @@ function startThinking(): void {
   const id = ++askId;
   thinkTimer = window.setTimeout(() => {
     const done = (m: Move | null) => { if (id !== askId) return; clearTimeout(watchdog); thinkHere = null; afterShow(() => { if (id !== askId) return; thinking = false; if (m) play(m); else render(); }); }; // in Battle, the answer waits for the fight to finish
+    const known = custom ? null : parseMove(pos, bookMove(plies.map((x) => x.san), level, rng) || "-");
+    if (known) return done(known);
     const here = () => done(think(pos, level, rng, seen));
     if (!worker) return here();
     thinkHere = () => { if (id === askId) here(); };
@@ -100,7 +108,7 @@ function drawAlbum(): void {
   }).join("")).join("");
 }
 /** Whose chair the camera sits in. When a friend game ends it stays with whoever made the last move. */
-const seat = () => (opp === "friend" ? (over ? pos.turn ^ 1 : pos.turn) : WHITE);
+const seat = () => (opp === "friend" ? (over ? pos.turn ^ 1 : pos.turn) : human);
 async function open3D(): Promise<void> {
   if (b3 || b3Failed) return;
   try {
@@ -115,12 +123,16 @@ async function open3D(): Promise<void> {
 function layout3D(): void {
   if (!three()) return;
   for (let s = 0; s < 64; s++) {
-    const box = board3()!.project(s, pos.b[s]!), st = squares[s]!.style;
+    const box = board3()!.project(s, shown().b[s]!), st = squares[s]!.style;
     st.left = `${box.left}px`; st.top = `${box.top}px`; st.width = `${box.width}px`; st.height = `${box.height}px`; st.zIndex = String(box.z);
   }
 }
 
-const cpuTurn = () => mode !== "tutorial" && opp === "cpu" && pos.turn === BLACK && !over;
+const cpuTurn = () => mode !== "tutorial" && opp === "cpu" && pos.turn !== human && !over;
+/** The position on screen: the game, or an earlier moment of it. */
+const shown = (): Pos => (look < 0 ? pos : plies[look]!.before);
+/** Is the board drawn from Black's chair? The flat board stays put for two friends; the 3D one turns to whoever moves. */
+const fromBlack = () => (mode === "tutorial" ? false : three() || opp === "cpu" ? seat() === BLACK : false);
 const sideName = (c: number) => (c === WHITE ? "White" : "Black");
 
 // ---- sound: all made in code ----
@@ -172,6 +184,7 @@ function fade(name: string, to: number): void {
     if (Math.abs(d) <= 0.02) { a.volume = to; clearInterval(fades.get(name)); if (!to) a.pause(); } else a.volume += Math.sign(d) * 0.02;
   }, 60));
 }
+let solo: HTMLAudioElement | null = null, soloTrack = ""; // iPhones only let a sound start by itself on a player that a tap has started before, so there one player does all the music
 function music(): void {
   clearInterval(musicTimer); musicTimer = 0;
   const on = lively() && musicOn && soundOn && !document.hidden && (canFade || !speaking); // no volume control: stop for Duke instead of dipping
@@ -181,7 +194,11 @@ function music(): void {
       fade(nowTrack, 0); nowTrack = want;
       if (want) {
         let a = players.get(want);
-        if (!a) { a = new Audio(new URL(TRACKS[want]!, document.baseURI).href); a.loop = true; a.volume = 0; players.set(want, a); }
+        if (!canFade) {
+          a = solo ??= new Audio(); a.loop = true;
+          if (soloTrack !== want || a.error) { a.src = new URL(TRACKS[want]!, document.baseURI).href; soloTrack = want; }
+          players.clear(); players.set(want, a);
+        } else if (!a) { a = new Audio(new URL(TRACKS[want]!, document.baseURI).href); a.loop = true; a.volume = 0; players.set(want, a); }
         const el = a;
         void a.play().catch(() => { // wants a click first, or the file didn't load: the next move or toggle tries again
           if (el.error) players.delete(want);
@@ -207,17 +224,17 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) voice
 // ---- Duke talks. His lines are in duke.ts; each has a recorded clip in public/voice, named <moment>_<number>.mp3 ----
 let voice: HTMLAudioElement | null = null, lastVoice = "", talkingUntil = 0;
 /** Small talk waits its turn: it never cuts off a line that is still being said. */
-const SMALL = new Set<DukeMoment>(["first", "iTake", "youTake", "iCastle", "youCastle", "idle"]);
+const SMALL = new Set<DukeMoment>(["iTake", "youTake", "iCastle", "youCastle", "idle"]);
 function speak(id: string): void {
   voice?.pause(); speaking = false; talkingUntil = 0;
   lastVoice = id;
   if (!soundOn) return;
   talkingUntil = performance.now() + 9000; // longer than any line, in case the clip stalls
   try {
-    const a = new Audio(new URL(`voice/${id}.mp3`, document.baseURI).href);
-    voice = a; a.volume = 0.95;
+    const src = new URL(`voice/${id}.mp3`, document.baseURI).href, a = !canFade && voice ? voice : new Audio(); // same reason: Duke keeps one player there
+    a.src = src; voice = a; a.volume = 0.95;
     a.onplaying = () => { speaking = true; music(); };
-    a.onended = a.onpause = a.onerror = () => { if (voice === a) { speaking = false; talkingUntil = 0; music(); } };
+    a.onended = a.onpause = a.onerror = () => { if (voice === a && (a.paused || a.ended || a.error)) { speaking = false; talkingUntil = 0; music(); } };
     void a.play().catch(() => { if (voice === a) talkingUntil = 0; /* no sound allowed yet: the words are still on screen */ });
   } catch { /* fine */ }
 }
@@ -227,7 +244,8 @@ function say(kind: DukeMoment): void {
   if (!lively() || opp !== "cpu" || (SMALL.has(kind) && performance.now() < talkingUntil)) return;
   let bag = bags.get(kind);
   if (!bag?.length) { bag = DUKE[kind].map((_, i) => i); for (let i = bag.length - 1; i > 0; i--) { const j = fxRng.int(0, i); [bag[i], bag[j]] = [bag[j]!, bag[i]!]; } bags.set(kind, bag); } // every line once before any repeats
-  const n = bag.pop()!;
+  let n = bag.pop()!;
+  if (kind === "hello" && n === 0 && human === BLACK) n = bag.pop() ?? 1; // "White goes first, so that's you"
   talkLine = DUKE[kind][n]!; talkPly = plies.length; spoke = true;
   speak(`${kind}_${n}`);
 }
@@ -237,7 +255,7 @@ const fx = $<HTMLCanvasElement>("fx"), g2 = fx.getContext("2d")!;
 let bits: { x: number; y: number; vx: number; vy: number; life: number; c: string }[] = [];
 function burst(sq: number, n = 26): void {
   if (mode !== "modern" || three() || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const x = ((sq & 7) + 0.5) / 8, y = ((sq >> 3) + 0.5) / 8;
+  const at = fromBlack() ? 63 - sq : sq, x = ((at & 7) + 0.5) / 8, y = ((at >> 3) + 0.5) / 8;
   for (let i = 0; i < n; i++) {
     const a = fxRng.range(0, Math.PI * 2), v = fxRng.range(0.15, 0.7);
     bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.2, life: fxRng.range(0.4, 0.9), c: fxRng.pick(["#ffd23f", "#ff7b54", "#8a6cff", "#fff"]) });
@@ -273,14 +291,16 @@ function render(): void {
   $("menu").hidden = mode !== "menu";
   $("game").hidden = mode === "menu";
   if (mode === "menu") return;
+  if (look >= plies.length) look = -1;
+  const P = shown(), back = look >= 0, was = back ? plies[look - 1]?.move ?? null : last, tip = back ? null : hint;
   const moves = sel >= 0 ? legal(pos).filter((m) => m.from === sel) : [];
-  const chk = inCheck(pos) ? kingSq(pos, pos.turn) : -1;
+  const chk = inCheck(P) ? kingSq(P, P.turn) : -1;
   const in3d = three();
   if (in3d !== was3d || ($("stage").dataset.set ?? "") !== mode) {
     $("stage").classList.toggle("three", in3d); $("stage").dataset.set = mode;
     was3d = in3d; if (!in3d) for (const el of squares) el.style.cssText = ""; else { board3()!.side(seat(), true); requestAnimationFrame(() => board3()?.resize()); }
   }
-  if (in3d) { const mk = { sel, targets: moves.map((m) => m.to), last, check: chk, hint }; if (mode === "battle") bt!.show(pos, mk, animMove, battleScene()); else b3!.show(pos, mk, animMove); layout3D(); }
+  if (in3d) { const mk = { sel, targets: moves.map((m) => m.to), last: was, check: chk, hint: tip }; if (mode === "battle") bt!.show(P, mk, animMove, battleScene()); else b3!.show(P, mk, animMove); layout3D(); }
   const show = staging();
   $("stage").classList.toggle("showing", show);
   const flat = btState === "failed"; // the reason goes beside the board, not on top of the pieces
@@ -291,18 +311,21 @@ function render(): void {
   animMove = null;
   $("view").hidden = mode !== "modern" || b3Failed || !b3;
   $("view").textContent = `View: ${view3d ? "3D" : "flat"}`;
+  const flip = fromBlack(), canDrag = mode !== "classic" && !over && !back && !thinking && !cpuTurn() && !lessonDone;
   for (let s = 0; s < 64; s++) {
-    const el = squares[s]!, p = pos.b[s]!, name = sqName(s);
+    const el = squares[s]!, p = P.b[s]!, name = sqName(s);
     const target = moves.some((m) => m.to === s);
     let c = "sq" + (((s >> 3) + (s & 7)) & 1 ? " d" : "");
     if (s === sel) c += " sel";
-    if (last && (s === last.from || s === last.to)) c += " last";
+    if (was && (s === was.from || s === was.to)) c += " last";
     if (target) c += " tg" + (p ? " occ" : "");
     if (s === chk) c += " chk";
-    if (hint && (s === hint.from || s === hint.to)) c += " hint";
+    if (tip && (s === tip.from || s === tip.to)) c += " hint";
+    if (canDrag && p && colorOf(p) === pos.turn) c += " grab";
     if (stars.has(s)) c += " star";
     el.className = c;
-    const html = (p ? svg(p) : "") + ((s & 7) === 0 ? `<span class="co r">${name[1]}</span>` : "") + (s >> 3 === 7 ? `<span class="co f">${name[0]}</span>` : "");
+    if (!in3d) el.style.order = flip ? String(63 - s) : "";
+    const html = (p ? svg(p) : "") + ((s & 7) === (flip ? 7 : 0) ? `<span class="co r">${name[1]}</span>` : "") + (s >> 3 === (flip ? 0 : 7) ? `<span class="co f">${name[0]}</span>` : "");
     if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
     el.setAttribute("aria-label", `${name}${p ? ` ${sideName(colorOf(p)).toLowerCase()} ${NAMES[typeOf(p)]}` : ""}${stars.has(s) ? " star" : ""}`);
   }
@@ -314,23 +337,34 @@ function render(): void {
   $("opp-wrap").hidden = !lively();
   $("music").hidden = !lively();
   $("cmd").hidden = mode !== "classic";
+  $("side-wrap").hidden = opp === "friend";
   $("level").parentElement!.hidden = opp === "friend";
   $("hint").hidden = opp === "friend";
   $("sound").textContent = `Sound: ${soundOn ? "on" : "off"}`; $("sound").setAttribute("aria-pressed", String(soundOn));
   $("music").textContent = `Music: ${musicOn && soundOn ? "on" : "off"}`; $("music").setAttribute("aria-pressed", String(musicOn && soundOn)); ($("music") as HTMLButtonElement).disabled = !soundOn;
-  ($("undo") as HTMLButtonElement).disabled = !plies.length || thinking;
+  ($("undo") as HTMLButtonElement).disabled = !plies.some((x) => opp === "friend" || colorOf(x.move.piece) === human) || thinking;
 
   let status: string;
   if (mode === "tutorial") status = lessonDone ? "Lesson complete!" : lessonNote || (stars.size ? `Stars left: ${stars.size}` : "Your move");
   else if (show && over) status = "…"; // no spoilers while the last fight is on
   else if (over === "checkmate") status = `Checkmate. ${sideName(pos.turn ^ 1)} wins.`;
   else if (over) status = "Draw: " + ({ stalemate: "stalemate", fifty: "fifty moves without progress", repetition: "same position three times", material: "not enough pieces to win" } as Record<string, string>)[over];
-  else if (thinking) status = "Black is thinking…";
-  else status = `${sideName(pos.turn)} to move${chk >= 0 ? " — check!" : ""}`;
+  else if (thinking) status = `${sideName(pos.turn)} is thinking…`;
+  else status = `${resumed ? "Picked up where you left off. " : ""}${sideName(pos.turn)} to move${chk >= 0 ? " — check!" : ""}`;
+  if (back) status = look ? `Looking back: ${Math.ceil(look / 2)}${look % 2 ? ". " : "… "}${plies[look - 1]!.san}` : "Looking back: the start";
   $("status").textContent = status;
 
-  $("moves").innerHTML = plies.reduce((h, p, i) => h + (i % 2 ? "" : `<i>${i / 2 + 1}.</i>`) + `<span>${p.san}</span>`, "");
-  $("moves").scrollTop = 1e6;
+  $("moves").innerHTML = plies.reduce((h, p, i) => h + (i % 2 ? "" : `<i>${i / 2 + 1}.</i>`) + `<button data-ply="${i + 1}"${(back ? look : plies.length) === i + 1 ? ' class="on" aria-current="true"' : ""}>${p.san}</button>`, "");
+  if (back) { const on = $("moves").querySelector<HTMLElement>(".on"); if (on) $("moves").scrollTop = on.offsetTop - $("moves").clientHeight / 2; } else $("moves").scrollTop = 1e6;
+  $("review").hidden = mode === "tutorial"; // always there, so nothing jumps when the first move is made
+  for (const b of $("review").querySelectorAll("button")) b.disabled = b.dataset.go === "start" || b.dataset.go === "prev" ? !plies.length || look === 0 : !back;
+  const op = mode === "tutorial" || custom ? "" : openingName(plies.slice(0, back ? look : undefined).map((x) => x.san));
+  $("opening").textContent = op; $("opening").hidden = !op;
+  $("taken").hidden = !lively() || !plies.some((x) => x.move.cap);
+  if (!$("taken").hidden) $("taken").innerHTML = [WHITE, BLACK].map((c) => {
+    const got = plies.slice(0, back ? look : undefined).filter((x) => x.move.cap && colorOf(x.move.piece) === c).map((x) => x.move.cap).sort((a, b) => typeOf(b) - typeOf(a));
+    return `<div aria-label="${sideName(c)} has taken: ${got.map((x) => NAMES[typeOf(x)]).join(", ") || "nothing"}"><small>${sideName(c)} took</small>${got.map(svg).join("")}</div>`;
+  }).join("");
 
   const wasPromo = !$("promo").hidden, focusWas = document.activeElement;
   $("promo").hidden = !promoChoices;
@@ -339,7 +373,7 @@ function render(): void {
   if ((wasPromo && !promoChoices && (focusWas === document.body || $("promo").contains(focusWas))) || (focusWas === $("undo") && ($("undo") as HTMLButtonElement).disabled)) squares.find((q) => q.tabIndex === 0)!.focus({ preventScroll: true }); // never drop the keyboard at the top of the page
   $("over").hidden = !over || show;
   if (over && !show) {
-    const won = over === "checkmate" && (opp === "friend" || pos.turn === BLACK);
+    const won = over === "checkmate" && (opp === "friend" || pos.turn !== human);
     $("over-msg").textContent = over === "checkmate" ? (opp === "cpu" ? (won ? "You win!" : "Checkmate") : `${sideName(pos.turn ^ 1)} wins!`) : "Draw";
     $("over-sub").textContent = "";
   }
@@ -355,18 +389,19 @@ function render(): void {
 }
 
 function slide(m: Move): void {
-  if (mode === "classic" || mode === "battle" && !!bt || three() || matchMedia("(prefers-reduced-motion: reduce)").matches) return; // 1986 pieces just appear
-  const piece = squares[m.to]!.querySelector("svg"), size = squares[0]!.clientWidth;
+  if (dropped || mode === "classic" || mode === "battle" && !!bt || three() || matchMedia("(prefers-reduced-motion: reduce)").matches) return; // 1986 pieces just appear
+  const piece = squares[m.to]!.querySelector("svg"), size = squares[0]!.clientWidth * (fromBlack() ? -1 : 1);
   piece?.animate([{ transform: `translate(${((m.from & 7) - (m.to & 7)) * size}px,${((m.from >> 3) - (m.to >> 3)) * size}px)` }, { transform: "none" }], { duration: lively() ? 240 : 160, easing: "cubic-bezier(.2,.8,.3,1)" });
 }
 
 // ---- playing ----
 function battleScene(): Scene {
-  const ms = plies.map((p) => p.move);
-  return { over, heroes: heroes(battleStart, ms), before: heroes(battleStart, ms.slice(0, -1)) };
+  const ms = plies.slice(0, look < 0 ? undefined : look).map((p) => p.move);
+  return { over: look < 0 ? over : "", heroes: heroes(battleStart, ms), before: heroes(battleStart, ms.slice(0, -1)) };
 }
 function tap(s: number): void {
   if (staging()) { bt!.skip(); return; } // a tap during a fight skips it
+  if (look >= 0) { lookAt(-1); return; } // a tap on an old position comes back to the game
   if (mode === "menu" || over || thinking || lessonDone || promoChoices || cpuTurn()) return;
   const moves = sel >= 0 ? legal(pos).filter((m) => m.from === sel && m.to === s) : [];
   if (moves.length > 1) { promoChoices = moves; render(); return; }
@@ -380,16 +415,18 @@ function tap(s: number): void {
 function play(m: Move): void {
   const before = pos, text = san(pos, m);
   pos = make(pos, m);
-  sel = -1; hint = null; last = m; promoChoices = null; lessonNote = "";
+  sel = -1; hint = null; last = m; promoChoices = null; lessonNote = ""; resumed = false;
+  if (opp === "friend" || colorOf(m.piece) === human) look = -1; // the computer's reply doesn't pull you out of an old position
   if (mode === "tutorial") { afterLessonMove(m); return; }
   plies.push({ before, move: m, san: text });
   seen.push(repKey(pos));
   over = result(pos, seen);
-  const mine = opp === "friend" || colorOf(m.piece) === WHITE, loser = kingSq(pos, pos.turn);
+  save();
+  const mine = opp === "friend" || colorOf(m.piece) === human, loser = kingSq(pos, pos.turn);
   spoke = false;
   if (m.cap) burst(m.to);
-  if (mode === "battle" && m.cap && btState === "ready") { album.add(fightKey(typeOf(m.piece), typeOf(m.cap))); try { localStorage.setItem("gaambit-fights", JSON.stringify([...album])); } catch { /* fine */ } }
-  if (mode === "battle") { animMove = m; render(); } // the show starts now; the rest waits for its end
+  if (mode === "battle" && look < 0 && m.cap && btState === "ready") { album.add(fightKey(typeOf(m.piece), typeOf(m.cap))); try { localStorage.setItem("gaambit-fights", JSON.stringify([...album])); } catch { /* fine */ } }
+  if (mode === "battle") { if (look < 0) animMove = m; render(); } // the show starts now; the rest waits for its end
   const id = ++playId;
   afterShow(() => { if (id === playId) landed(m, mine, loser); });
   if (mode === "battle" && cpuTurn()) startThinking(); // it thinks during the fight
@@ -406,33 +443,86 @@ function landed(m: Move, mine: boolean, loser: number): void {
     else if (typeOf(m.cap) === QUEEN) say(mine ? "youTakeQueen" : "iTakeQueen");
     else if (m.cap) say(mine ? "youTake" : "iTake");
     else if (m.flag === 2 || m.flag === 3) say(mine ? "youCastle" : "iCastle");
-    else if (plies.length === 1) say("first");
+    else if (mine && plies.length <= 2) say("first");
   }
   if (!spoke && !mine && plies.length - talkPly >= 6) say("idle"); // Duke fills a long silence, on his own move
   else if (!spoke && plies.length - talkPly >= 3 && performance.now() > talkingUntil) talkLine = ""; // and an old remark doesn't hang over quiet moves
-  if (mode !== "battle") animMove = m; // Battle showed its move already
-  render(); slide(m);
-  if (three()) { if (over === "checkmate") { if (mode === "modern") b3!.celebrate(loser); } else if (opp === "friend" && !over) board3()!.side(pos.turn); }
+  if (mode !== "battle" && look < 0) animMove = m; // Battle showed its move already
+  render(); if (look < 0) slide(m);
+  if (three() && look < 0) { if (over === "checkmate") { if (mode === "modern") b3!.celebrate(loser); } else if (opp === "friend" && !over) board3()!.side(pos.turn); }
   music();
   if (cpuTurn() && mode !== "battle") startThinking();
 }
 
-function newGame(): void {
+function newGame(quiet = false): void {
   stopThinking(); playId++;
-  rng = new Rng(seed);
+  rng = new Rng(seed + games++);
   pos = battleStart = fromFen(START); plies = []; seen = [repKey(pos)];
-  sel = -1; last = null; hint = null; over = ""; promoChoices = null; stars = new Set(); talkLine = ""; lessonDone = false; lessonNote = "";
+  look = -1; custom = resumed = false; sel = -1; last = null; hint = null; over = ""; promoChoices = null; stars = new Set(); talkLine = ""; lessonDone = false; lessonNote = "";
   voice?.pause();
+  if (quiet) return; // a saved game is about to be put on the board
   say("hello");
-  board3()?.side(WHITE, true);
+  save();
+  board3()?.side(seat(), true);
   music();
   render();
+  if (cpuTurn()) startThinking();
+}
+
+// ---- the game in progress is kept in this browser, one per mode, so the menu or a reload never loses it ----
+const slot = () => `gaambit-game-${mode}`;
+function save(): void {
+  if (custom || mode === "tutorial" || mode === "menu") return;
+  try {
+    if (!plies.length || over) localStorage.removeItem(slot());
+    else localStorage.setItem(slot(), JSON.stringify({ moves: plies.map(({ move: m }) => [m.from, m.to, m.promo]), opp, human, level }));
+  } catch { /* storage can be blocked: then it is only kept while the page is open */ }
+}
+/** Pick up the unfinished game of this mode. False if there is none, or it doesn't replay. */
+function resume(): boolean {
+  try {
+    const g = JSON.parse(localStorage.getItem(slot()) ?? "null") as { moves: [number, number, number][]; opp: "cpu" | "friend"; human: number; level: number } | null;
+    if (!g?.moves.length) return false;
+    let p = fromFen(START);
+    const list: typeof plies = [], keys = [repKey(p)];
+    for (const [from, to, promo] of g.moves) {
+      const m = legal(p).find((x) => x.from === from && x.to === to && x.promo === promo);
+      if (!m) return false;
+      list.push({ before: p, move: m, san: san(p, m) }); p = make(p, m); keys.push(repKey(p));
+    }
+    if (result(p, keys)) return false;
+    newGame(true);
+    pos = p; plies = list; seen = keys; last = list.at(-1)!.move;
+    opp = g.opp === "friend" && lively() ? "friend" : "cpu"; human = g.human === BLACK ? BLACK : WHITE; level = Math.max(0, Math.min(LEVELS.length - 1, g.level | 0));
+    levelSel.value = String(level); $<HTMLSelectElement>("human").value = String(human); $<HTMLSelectElement>("opp").value = opp;
+    talkLine = ""; talkPly = plies.length;
+    resumed = true;
+    board3()?.side(seat(), true); render();
+    if (cpuTurn()) startThinking();
+    return true;
+  } catch { return false; }
+}
+
+/** Ask before throwing away a game that has got going. */
+function sure(then: () => void, no: () => void = () => {}): void {
+  if (over || custom || plies.length < 6) { then(); return; }
+  const d = $<HTMLDialogElement>("ask");
+  d.returnValue = ""; d.onclose = () => { d.onclose = null; if (d.returnValue === "yes") then(); else no(); };
+  d.showModal();
+}
+
+/** Show an earlier moment of the game, or -1 for now. */
+function lookAt(n: number): void {
+  if (staging()) bt!.skip();
+  look = n < 0 || n >= plies.length ? -1 : n;
+  sel = -1; promoChoices = null; render();
 }
 
 function takeBack(): void {
   if (thinking || !plies.length) return;
-  promoChoices = null; playId++;
-  for (let n = opp === "cpu" && pos.turn === WHITE && plies.length > 1 ? 2 : 1; n > 0 && plies.length; n--) { pos = plies.pop()!.before; seen.pop(); }
+  promoChoices = null; look = -1; playId++;
+  do { pos = plies.pop()!.before; seen.pop(); } while (opp === "cpu" && pos.turn !== human && plies.length); // back to your own last choice
+  save();
   over = ""; sel = -1; hint = null; last = plies.at(-1)?.move ?? null;
   say("back"); sfx("move"); render();
   if (three() && opp === "friend") board3()!.side(pos.turn);
@@ -443,7 +533,7 @@ function takeBack(): void {
 function startLesson(i: number): void {
   lessonIdx = Math.max(0, Math.min(LESSONS.length - 1, i));
   const L = LESSONS[lessonIdx]!;
-  pos = fromFen(L.fen);
+  pos = fromFen(L.fen); look = -1;
   stars = new Set((L.stars ?? []).map(sqOf));
   lessonMoves = 0; lessonDone = false; lessonNote = ""; sel = -1; last = null; hint = null; over = ""; promoChoices = null; plies = [];
   render();
@@ -478,10 +568,10 @@ function go(m: Mode): void {
   stopThinking(); playId++;
   bt?.skip();
   mode = m;
-  if (!lively()) { opp = "cpu"; voice?.pause(); }
+  if (!lively()) { voice?.pause(); if (m !== "menu") opp = "cpu"; }
   ($("opp") as HTMLSelectElement).value = opp;
   if (m === "tutorial") { const first = LESSONS.findIndex((l) => !lessonsDone.has(l.id)); startLesson(first < 0 ? 0 : first); }
-  else if (m !== "menu") newGame();
+  else if (m !== "menu") { if (!resume()) newGame(); }
   else render();
   if (m === "modern") void open3D();
   if (m === "battle") void openBattle();
@@ -493,11 +583,18 @@ function go(m: Mode): void {
 const levelSel = $<HTMLSelectElement>("level");
 levelSel.innerHTML = LEVELS.map((l, i) => `<option value="${i}">${i + 1}. ${l.name}</option>`).join("");
 levelSel.value = String(level);
-levelSel.addEventListener("change", () => { level = Number(levelSel.value); });
-$("opp").addEventListener("change", (e) => { opp = (e.target as HTMLSelectElement).value === "friend" ? "friend" : "cpu"; newGame(); });
+levelSel.addEventListener("change", () => { level = Number(levelSel.value); save(); });
+$("opp").addEventListener("change", (e) => { sure(() => { opp = (e.target as HTMLSelectElement).value === "friend" ? "friend" : "cpu"; newGame(); }, () => { $<HTMLSelectElement>("opp").value = opp; }); });
+$("human").addEventListener("change", () => { sure(() => { human = Number($<HTMLSelectElement>("human").value); newGame(); }, () => { $<HTMLSelectElement>("human").value = String(human); }); });
+$("review").addEventListener("click", (e) => {
+  const go = (e.target as HTMLElement).closest("button")?.dataset.go, at = look < 0 ? plies.length : look;
+  if (go) lookAt(go === "start" ? 0 : go === "prev" ? Math.max(0, at - 1) : go === "next" ? at + 1 : -1);
+});
+$("moves").addEventListener("click", (e) => { const b = (e.target as HTMLElement).closest("button"); if (b) lookAt(Number(b.dataset.ply)); });
 $("play-classic").addEventListener("click", () => go("classic"));
 $("play-tutorial").addEventListener("click", () => go("tutorial"));
 $("play-modern").addEventListener("click", () => go("modern"));
+for (const ev of ["pointerenter", "focus"]) $("play-modern").addEventListener(ev, () => { void import("./board3d.ts").catch(() => { /* Modern tries again when it opens */ }); }, { once: true }); // a head start, so the 3D board is ready sooner
 $("play-battle").addEventListener("click", () => go("battle"));
 $("fights").addEventListener("change", (e) => { fightSpeed = (e.target as HTMLSelectElement).value as FightSpeed; if (bt) bt.speed = fightSpeed; });
 ($("fights") as HTMLSelectElement).value = fightSpeed;
@@ -512,12 +609,12 @@ $("album-grid").addEventListener("click", (e) => {
   $("stage").scrollIntoView({ block: "nearest" });
 });
 $("back").addEventListener("click", () => go("menu"));
-$("new").addEventListener("click", newGame);
-$("again").addEventListener("click", newGame);
+$("new").addEventListener("click", () => sure(() => newGame()));
+$("again").addEventListener("click", () => newGame());
 $("undo").addEventListener("click", takeBack);
 $("hint").addEventListener("click", () => {
   if (over || thinking || cpuTurn() || promoChoices || staging()) return;
-  hint = think(pos, 2, new Rng(1)); sel = -1; say("hint"); render();
+  look = -1; hint = think(pos, 2, new Rng(1)); sel = -1; say("hint"); render();
 });
 $("sound").addEventListener("click", () => { soundOn = !soundOn; if (!soundOn) voice?.pause(); music(); render(); });
 $("music").addEventListener("click", () => { musicOn = !musicOn; music(); render(); });
@@ -530,16 +627,72 @@ $("promo").addEventListener("click", (e) => {
   const m = b && promoChoices?.[Number(b.dataset.i)];
   if (m) play(m); else if (!b) { promoChoices = null; sel = -1; render(); }
 });
+$("promo").addEventListener("keydown", (e) => { // Tab and the arrows stay among the four pieces until one is chosen, or Escape
+  const all = [...$("promo").querySelectorAll("button")], d = e.key === "ArrowRight" || e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey) ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "Tab" ? -1 : 0;
+  if (!d) return;
+  e.preventDefault(); all[(all.indexOf(document.activeElement as HTMLButtonElement) + d + all.length) % all.length]!.focus();
+});
 $("cmd").addEventListener("submit", (e) => {
   e.preventDefault();
   const box = $<HTMLInputElement>("cmd-in");
   if (over || thinking || cpuTurn() || !box.value.trim()) return;
   const m = parseMove(pos, box.value);
-  if (m) { box.value = ""; play(m); } else { sfx("bad"); $("status").textContent = `"${box.value}" isn't a legal move here.`; box.select(); }
+  if (m) { box.value = ""; play(m); } else { sfx("bad"); $("status").textContent = whyNot(pos, box.value); box.select(); }
 });
+// Drag a piece to its square, by mouse or finger. Tapping works the same as ever: a drag starts only after a real pull.
+let dropped = false, dragged = false; // dropped: the piece is already there, so it needn't slide
+let pull: { sq: number; id: number; x: number; y: number; on: boolean } | null = null;
+/** The square a point is over, wherever its piece is drawn. */
+function squareAt(x: number, y: number): number {
+  const box = board.getBoundingClientRect();
+  if (three()) return board3()!.ground(x - box.left, y - box.top);
+  const el = document.elementFromPoint(x, y)?.closest<HTMLElement>(".sq");
+  return el ? sqOf(el.dataset.sq!) : -1;
+}
+function letGo(good = false): void {
+  if (!pull) return;
+  const pic = squares[pull.sq]!.querySelector("svg");
+  if (pic) pic.style.transform = "";
+  squares[pull.sq]!.style.pointerEvents = ""; if (!three()) squares[pull.sq]!.style.zIndex = "";
+  if (three() && pull.on) board3()!.carry(-1, good ? 1 : 0, 0);
+  pull = null;
+}
+board.addEventListener("pointerdown", (e) => {
+  dragged = false;
+  if (pull || e.button || mode === "classic" || over || look >= 0 || thinking || staging() || promoChoices || cpuTurn() || (three() && board3()!.turning)) return;
+  const box = board.getBoundingClientRect(), btn = (e.target as HTMLElement).closest<HTMLElement>(".sq");
+  let s = three() ? board3()!.pick(e.clientX - box.left, e.clientY - box.top) : -1;
+  if (s < 0 && btn) s = sqOf(btn.dataset.sq!);
+  if (s >= 0 && pos.b[s] && colorOf(pos.b[s]!) === pos.turn) pull = { sq: s, id: e.pointerId, x: e.clientX, y: e.clientY, on: false };
+});
+addEventListener("pointermove", (e) => {
+  if (!pull || e.pointerId !== pull.id) return;
+  if (!pull.on) {
+    if (Math.hypot(e.clientX - pull.x, e.clientY - pull.y) < 8) return;
+    if (sel !== pull.sq) tap(pull.sq);
+    if (sel !== pull.sq || !legal(pos).some((m) => m.from === sel)) { pull = null; return; }
+    pull.on = dragged = true;
+    squares[pull.sq]!.style.pointerEvents = "none";
+  }
+  if (three()) { const box = board.getBoundingClientRect(); board3()!.carry(pull.sq, e.clientX - box.left, e.clientY - box.top); return; }
+  squares[pull.sq]!.style.zIndex = "7";
+  const pic = squares[pull.sq]!.querySelector("svg");
+  if (pic) pic.style.transform = `translate(${e.clientX - pull.x}px,${e.clientY - pull.y}px)`;
+});
+addEventListener("pointerup", (e) => {
+  if (!pull || e.pointerId !== pull.id) return;
+  const { sq, on } = pull, to = on ? squareAt(e.clientX, e.clientY) : -1;
+  const fit = legal(pos).filter((m) => m.from === sq && m.to === to), ok = on && sel === sq && fit.length > 0;
+  letGo(ok && !fit[0]!.cap && !fit[0]!.promo); // a fighter goes home first and charges from there
+  if (ok) { dropped = true; tap(to); dropped = false; } // anywhere else: it goes home, still picked up
+});
+addEventListener("pointercancel", () => letGo());
+
 // In 3D a person clicks the piece they see, and its head is drawn over the square behind it. So ask the picture what
 // is under the pointer, and that piece always wins: never play a move to a square hidden behind the piece you clicked.
 board.addEventListener("click", (e) => {
+  if (dragged && e.detail) { dragged = false; e.stopPropagation(); return; } // the end of a drag is not a tap
+  if (look >= 0) { e.stopPropagation(); lookAt(-1); return; }
   if (staging()) { e.stopPropagation(); bt!.skip(); return; } // anywhere on the picture skips a fight
   if (!three() || e.detail === 0) return; // keyboard "clicks" go to the focused button as usual
   if (board3()!.turning) { e.stopPropagation(); return; } // the board is swinging round: what you aimed at has moved
@@ -554,24 +707,24 @@ board.addEventListener("click", (e) => {
 board.addEventListener("keydown", (e) => {
   const d = ({ ArrowUp: -8, ArrowDown: 8, ArrowLeft: -1, ArrowRight: 1 } as Record<string, number>)[e.key], at = squares.indexOf(document.activeElement as HTMLButtonElement);
   if (!d || at < 0) return;
-  const to = at + (three() && opp === "friend" && pos.turn === BLACK ? -d : d); // from Black's chair, up is the other way
+  const to = at + (fromBlack() ? -d : d); // from Black's chair, up is the other way
   if (to >= 0 && to < 64 && (Math.abs(d) === 8 || to >> 3 === at >> 3)) squares[to]!.focus();
   e.preventDefault();
 });
-addEventListener("keydown", (e) => { if (e.key === "Escape") { if (promoChoices) promoChoices = null; sel = -1; render(); } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { if (promoChoices) promoChoices = null; else look = -1; sel = -1; render(); } });
 
 // ---- the test hook every studio game has ----
 declare global { interface Window { __GAME__: unknown } }
 window.__GAME__ = {
   ready: true,
-  seed(n: number) { seed = n; fxRng.state = n >>> 0; bags.clear(); if (mode === "tutorial") startLesson(0); else if (mode !== "menu") newGame(); else rng = new Rng(n); },
+  seed(n: number) { seed = n; games = 0; fxRng.state = n >>> 0; bags.clear(); if (mode === "tutorial") startLesson(0); else if (mode !== "menu") newGame(); else rng = new Rng(n); },
   state: () => ({
     mode, turn: pos.turn === WHITE ? "w" : "b", ply: plies.length, fen: toFen(pos), over: !!over, result: over, check: inCheck(pos), thinking,
-    level, opp, sel: sel < 0 ? "" : sqName(sel), pieces: pos.b.reduce((n, x) => n + (x ? 1 : 0), 0), lastMove: plies.at(-1)?.san ?? "",
+    opening: $("opening").textContent, level, opp, human: human === WHITE ? "w" : "b", look, sel: sel < 0 ? "" : sqName(sel), pieces: pos.b.reduce((n, x) => n + (x ? 1 : 0), 0), lastMove: plies.at(-1)?.san ?? "",
     lesson: lessonIdx, stars: stars.size, lessonMoves, lessonDone, lessonsDone: lessonsDone.size, promo: !!promoChoices, talk: talkLine, staging: staging(), caption: bt?.caption ?? "", battle: btState, fights: fightSpeed, album: album.size, view: three() ? "3d" : "flat", sound: soundOn, music: musicOn && (!!musicTimer || !!nowTrack), track: nowTrack, voice: lastVoice,
   }),
   debug: {
-    position(fen: string) { stopThinking(); playId++; board3()?.side(WHITE, true); pos = battleStart = fromFen(fen); plies = []; seen = [repKey(pos)]; over = result(pos, seen); sel = -1; last = null; render(); },
+    position(fen: string) { stopThinking(); playId++; custom = true; look = -1; board3()?.side(seat(), true); pos = battleStart = fromFen(fen); plies = []; seen = [repKey(pos)]; over = result(pos, seen); sel = -1; last = null; render(); },
     /** Battle: act out a matchup, by piece number (1 pawn to 6 king). */
     fight(a: number, v: number, black = false) { bt?.replay(a | (black ? 8 : 0), v | (black ? 0 : 8)); render(); bt?.whenIdle(render); },
     /** Battle: stop the clock and move it by hand. */
