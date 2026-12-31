@@ -1,0 +1,51 @@
+[
+  {
+    "id": "pieces",
+    "kind": "picture",
+    "where": "src/main.ts (ART)",
+    "made": "Drawn as SVG paths by the studio, Dec 30 2026",
+    "rights": "ours"
+  },
+  {
+    "id": "pieces-3d",
+    "kind": "model",
+    "where": "src/board3d.ts (PROFILE, geometry)",
+    "made": "Lathe and extrude shapes written by the studio, Dec 30 2026. No model files",
+    "rights": "ours"
+  },
+  {
+    "id": "sounds",
+    "kind": "sound",
+    "where": "src/main.ts (sfx)",
+    "made": "Generated in the browser with Web Audio, Dec 30 2026",
+    "rights": "ours"
+  },
+  {
+    "id": "music",
+    "kind": "music",
+    "where": "src/main.ts (music)",
+    "made": "Four-chord loop generated in the browser, Dec 30 2026",
+    "rights": "ours"
+  },
+  {
+    "id": "fonts",
+    "kind": "font",
+    "where": "index.html",
+    "made": "The device's own system fonts; none shipped",
+    "rights": "n/a"
+  },
+  {
+    "id": "three",
+    "kind": "library",
+    "where": "package.json",
+    "made": "three.js 0.188.0",
+    "rights": "MIT"
+  },
+  {
+    "id": "duke-lines",
+    "kind": "text",
+    "where": "src/duke.ts",
+    "made": "Written by the studio, Dec 30 2026",
+    "rights": "ours"
+  }
+]
