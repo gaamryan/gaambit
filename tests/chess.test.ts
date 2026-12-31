@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { START, fromFen, toFen, perft, legal, make, san, parseMove, result, repKey, think, inCheck, sqOf, LEVELS, type Pos } from "../src/chess.ts";
+import { START, fromFen, toFen, perft, legal, make, san, parseMove, whyNot, result, repKey, think, inCheck, sqOf, LEVELS, type Pos } from "../src/chess.ts";
 import { LESSONS } from "../src/lessons.ts";
 import { Rng } from "../src/kit/rng.ts";
 
@@ -121,4 +121,51 @@ test("gaambit: the check lesson has a safe answer and an unsafe one", () => {
   const checks = legal(p).filter((m) => inCheck(make(p, m)));
   assert.ok(checks.some((m) => !legal(make(p, m)).some((r) => r.to === m.to)));
   assert.ok(checks.some((m) => legal(make(p, m)).some((r) => r.to === m.to)));
+});
+
+test("gaambit: typed moves people really type", () => {
+  const p = fromFen(START);
+  assert.equal(san(p, parseMove(p, "Ng1-f3")!), "Nf3");
+  assert.equal(parseMove(p, "Bg1-f3"), null);
+  const q = fromFen("1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+  assert.equal(san(q, parseMove(q, "a8")!), "a8=Q");
+  assert.equal(san(q, parseMove(q, "axb8")!), "axb8=Q+");
+  assert.equal(san(q, parseMove(q, "a7xb8=N")!), "axb8=N");
+  assert.equal(san(q, parseMove(q, "a8=R")!), "a8=R");
+  const b = fromFen("4k3/8/8/8/8/2n5/1P6/2B1K3 w - - 0 1");
+  assert.equal(san(b, parseMove(b, "bxc3")!), "bxc3");
+});
+
+test("gaambit: a refused move says why", () => {
+  const why = (fen: string, t: string) => { const p = fromFen(fen); assert.equal(parseMove(p, t), null, `${t} should be refused`); return whyNot(p, t); };
+  assert.equal(why("4k3/8/8/8/8/8/8/1N2KN2 w - - 0 1", "Nd2"), "More than one knight can go to d2. Type Nbd2 or Nfd2.");
+  assert.equal(why(START, "e5"), "No pawn can go to e5.");
+  assert.equal(why(START, "e2e5"), "That pawn can't go to e5.");
+  assert.equal(why(START, "e3e4"), "There is nothing on e3.");
+  assert.equal(why(START, "e7e5"), "The piece on e7 isn't yours.");
+  assert.equal(why(START, "Bg1f3"), "That is a knight on g1, not a bishop.");
+  assert.equal(why(START, "Rb1"), "Your own knight is on b1.");
+  assert.equal(why(START, "O-O"), "You can't castle that way right now.");
+  assert.equal(why(START, "hello"), 'I can\'t read "hello". Try e2e4 or Nf3.');
+  assert.equal(why("4r1k1/8/8/8/8/8/4N3/4K3 w - - 0 1", "Nc3"), "Nc3 would leave your king in check.");
+  assert.equal(why("4r1k1/8/8/8/8/8/8/N3K3 w - - 0 1", "Nb3"), "You're in check, and Nb3 doesn't stop it.");
+});
+
+test("part of a starting square is enough when it settles the move, and refusals say what is wrong", () => {
+  const p = fromFen("4k3/8/3p4/8/8/5N2/8/1N2K3 w - - 0 1");
+  assert.equal(san(p, parseMove(p, "N1d2")!), "Nbd2");
+  const two = fromFen("4k3/8/3p4/8/8/8/8/1N3N1K w - - 0 1");
+  assert.equal(parseMove(two, "N1d2"), null);
+  assert.match(whyNot(two, "N1d2"), /More than one knight.*Nbd2.*Nfd2/);
+  assert.equal(whyNot(two, "axd6"), "No pawn on file a can go to d6.");
+});
+
+test("Casual and Club develop instead of shuffling the queen or the edge pawns", () => {
+  let idle = 0, all = 0;
+  for (const level of [1, 2]) for (let seed = 1; seed <= 6; seed++) {
+    const rng = new Rng(seed);
+    let p = fromFen("rnbqkb1r/pp1p1ppp/4pn2/2p5/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq - 1 4"); // 1.d4 Nf6 2.c4 c5 3.Nc3 e6 4.Nf3, where it used to play h5, Qa5, Qa6, Qa4
+    for (let i = 0; i < 6; i++) { const m = think(p, level, rng)!, t = m.piece & 7; if (p.turn === 1) { all++; if ((t >= 4 && !m.flag || t === 1 && (m.from % 8 === 0 || m.from % 8 === 7)) && !m.cap) idle++; } p = make(p, m); }
+  }
+  assert.ok(idle / all < 0.25, `${idle} idle moves of ${all}`);
 });
